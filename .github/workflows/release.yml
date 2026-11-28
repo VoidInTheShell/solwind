@@ -1,0 +1,81 @@
+# Stable release: triggered by pushing a stable tag vX.Y.Z, which
+# scripts/release.sh does after fast-forwarding main to the chosen dev build.
+# Rebuilds and retests that exact commit with the stable version stamped,
+# then publishes a GitHub Release marked latest.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$tag is not a stable tag"; exit 1; }
+          sha=$(git rev-list -n1 "$tag")
+          git fetch origin main
+          git merge-base --is-ancestor "$sha" origin/main \
+            || { echo "::error::$tag ($sha) is not on main; use scripts/release.sh"; exit 1; }
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: verify
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+      version: ${{ needs.verify.outputs.version }}
+
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      SHA: ${{ needs.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+      - name: Publish release
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          prev=$(git tag --list 'v*' --merged "$SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | grep -vx "$tag" | sort -V | tail -1 || true)
+          {
+            echo "## Changes"
+            if [ -n "$prev" ]; then
+              git log --no-merges --format='- %s (%h)' "$prev..$SHA"
+              echo
+              echo "Full diff: https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...${tag}"
+            else
+              git log --no-merges --format='- %s (%h)' "$SHA"
+            fi
+          } > notes.md
+          gh release create "$tag" --verify-tag --latest \
+            --title "SolWind ${VERSION}" --notes-file notes.md \
+            "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256"

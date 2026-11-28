@@ -1,0 +1,95 @@
+# Reusable: test server + web at one commit and package it as one tarball.
+# Called by ci.yml (dev builds) and release.yml (stable builds).
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        type: string
+        required: true
+      version:
+        description: Version stamped into the package
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24.22.3'
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm test
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npx vite build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 3
+
+  package:
+    needs: [server, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Assemble solwind-${{ inputs.version }}.tar.gz
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          out="solwind-${VERSION}"
+          mkdir -p "pkg/${out}/server" "pkg/${out}/web"
+          cp -r server/src server/scripts server/package.json server/package-lock.json server/LICENSE "pkg/${out}/server/"
+          cp -r web/dist "pkg/${out}/web/dist"
+          echo "${VERSION}" > "pkg/${out}/VERSION"
+          git rev-parse HEAD > "pkg/${out}/COMMIT"
+          tar -C pkg -czf "${out}.tar.gz" "${out}"
+          sha256sum "${out}.tar.gz" > "${out}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: |
+            solwind-${{ inputs.version }}.tar.gz
+            solwind-${{ inputs.version }}.tar.gz.sha256
+          retention-days: 7

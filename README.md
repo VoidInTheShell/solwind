@@ -12,3 +12,7 @@ agent-wechat → OneBot v11 网关（新一代，区别于 agent-wechat-onebot �
 - 设置分类树：`src/lib/settings-tree.ts`（全局设置的两级分类 + 端点编辑器小节；`uncoveredKeys()` 自检每个配置项都有归属）。
 - 配置 schema：`src/lib/config-schema.ts`（由配置项盘点生成，146 项配置 + 42 项可观测指标），表单按 schema 自动生成。
 - 示例数据：`src/lib/mock.ts`。
+
+## 分支与版本
+
+日常推送到 `dev`（默认分支），每次推送自动测试、构建并发布开发预发布 `v<基线>-dev.<N>`；稳定后用 `scripts/release.sh <预发布tag> [版本]` 快进 `main` 并发正式版。详见 [docs/release.md](docs/release.md)。
