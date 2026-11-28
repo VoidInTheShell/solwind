@@ -1,0 +1,25 @@
+{
+  "name": "agent-wechat-onebot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Independent OneBot v11 text gateway for the agent-wechat native API",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "manager": "node --env-file-if-exists=.env scripts/manager.js",
+    "build:webui": "npm --prefix webui run build",
+    "build:native": "bash scripts/build-native.sh",
+    "test": "node --test test/*.test.js",
+    "check": "node scripts/check.js",
+    "test:container": "bash scripts/container-smoke.sh",
+    "test:manager-container": "bash scripts/manager-container-smoke.sh",
+    "test:relogin": "node scripts/relogin-path-check.mjs"
+  },
+  "dependencies": {
+    "ws": "8.22.1"
+  }
+}

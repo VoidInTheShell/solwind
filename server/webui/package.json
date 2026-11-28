@@ -1,0 +1,11 @@
+{
+  "name": "agent-wechat-onebot-webui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Original independent management UI for agent-wechat-onebot (no runtime dependencies)",
+  "scripts": {
+    "build": "node build.mjs",
+    "test:dom": "node dom-smoke.mjs dist/app.js"
+  }
+}

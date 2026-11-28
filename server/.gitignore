@@ -1,0 +1,10 @@
+node_modules/
+.pi/
+data/
+secrets/
+.env
+.env.manager
+*.sqlite*
+*.lock
+!package-lock.json
+artifacts/

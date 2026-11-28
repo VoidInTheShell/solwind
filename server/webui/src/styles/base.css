@@ -1,0 +1,154 @@
+/* 原创设计令牌：青玉（teal-jade）体系，石墨表面 */
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px; --space-8: 32px;
+  --radius-sm: calc(var(--radius, 12px) * 0.5);
+  --radius-md: calc(var(--radius, 12px) * 0.83);
+  --radius-lg: var(--radius, 12px);
+  --speed-fast: 120ms;
+  --speed-med: 180ms;
+  --ease-out: cubic-bezier(0.22, 0.9, 0.34, 1);
+}
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --bg-page: #f2f4f3;
+  --bg-panel: #e9edec;
+  --bg-raised: #ffffff;
+  --bg-sunken: #e3e8e7;
+  --bg-overlay: rgba(24, 32, 31, 0.42);
+  --text-1: #16211f;
+  --text-2: #4b5a57;
+  --text-3: #71807d;
+  --border: #d3dbd9;
+  --border-strong: #b6c2bf;
+  --accent: #0e7490;
+  --accent-strong: #0b5d74;
+  --accent-soft: #d7eef2;
+  --accent-contrast: #ffffff;
+  --ok: #157a4c; --ok-soft: #dcf2e6;
+  --warn: #9a6206; --warn-soft: #f7ecd3;
+  --danger: #b42318; --danger-soft: #fbe3e0;
+  --info: #1d5fd0; --info-soft: #e0eafc;
+  --focus-ring: #0e7490;
+  --shadow-1: 0 1px 2px rgba(16, 26, 24, 0.06), 0 2px 8px rgba(16, 26, 24, 0.05);
+  --shadow-2: 0 8px 30px rgba(16, 26, 24, 0.16);
+  --qr-frame: #ffffff;
+  --log-info: #4b5a57; --log-warn: #9a6206; --log-error: #b42318; --log-debug: #71807d;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-page: #101614;
+  --bg-panel: #151c1a;
+  --bg-raised: #1b2422;
+  --bg-sunken: #0c1110;
+  --bg-overlay: rgba(4, 8, 7, 0.62);
+  --text-1: #e7eeec;
+  --text-2: #a7b6b2;
+  --text-3: #78857f;
+  --border: #2c3835;
+  --border-strong: #41504c;
+  --accent: #2ab3cf;
+  --accent-strong: #58c6dc;
+  --accent-soft: #12333c;
+  --accent-contrast: #06232b;
+  --ok: #4cc38a; --ok-soft: #10301f;
+  --warn: #e5b65a; --warn-soft: #3a2c0d;
+  --danger: #f0867a; --danger-soft: #3d1512;
+  --info: #7aa5f0; --info-soft: #14264a;
+  --focus-ring: #58c6dc;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 10px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 10px 36px rgba(0, 0, 0, 0.5);
+  --qr-frame: #ffffff;
+  --log-info: #a7b6b2; --log-warn: #e5b65a; --log-error: #f0867a; --log-debug: #78857f;
+}
+:root[data-accent] { --accent: var(--accent-custom); }
+:root[data-high-contrast="true"] {
+  --border: var(--text-3);
+  --border-strong: var(--text-2);
+  --text-2: var(--text-1);
+}
+:root[data-gradient="aurora"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(60vw 40vh at 85% -5%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+    radial-gradient(50vw 38vh at -10% 110%, color-mix(in srgb, #4cc38a 10%, transparent), transparent 70%);
+}
+:root[data-gradient="dusk"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(55vw 42vh at 90% 0%, color-mix(in srgb, #7aa5f0 13%, transparent), transparent 70%),
+    radial-gradient(45vw 36vh at 5% 100%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%);
+}
+:root[data-gradient="moss"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(50vw 40vh at 50% -10%, color-mix(in srgb, #4cc38a 12%, transparent), transparent 70%);
+}
+
+* { box-sizing: border-box; }
+html { font-size: calc(16px * var(--ui-scale, 1)); }
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  background: var(--bg-page);
+  color: var(--text-1);
+  -webkit-font-smoothing: antialiased;
+}
+body[data-density="compact"] { --space-3: 9px; --space-4: 12px; --space-5: 15px; --space-6: 18px; }
+:root[data-font-sans="inter"] { --font-sans: "Inter", system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
+:root[data-font-sans="serif"] { --font-sans: Georgia, "Songti SC", "Noto Serif CJK SC", serif; }
+:root[data-font-mono="mono"] { --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; }
+
+h1, h2, h3, h4 { line-height: 1.3; margin: 0; font-weight: 650; }
+h1 { font-size: 1.375rem; }
+h2 { font-size: 1.0625rem; }
+h3 { font-size: 0.9375rem; }
+p { margin: 0; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; overflow-wrap: anywhere; }
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  clip: rect(0 0 0 0); clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+}
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root[data-reduce-motion="true"] *, :root[data-reduce-motion="true"] *::before, :root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+:root[data-disable-motion="true"] *, :root[data-disable-motion="true"] *::before, :root[data-disable-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* 启动画面 */
+.boot-screen {
+  min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: var(--space-4);
+  color: var(--text-2);
+}
+.boot-mark {
+  width: 44px; height: 44px; border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #4cc38a));
+  animation: bootPulse 1.4s var(--ease-out) infinite;
+}
+@keyframes bootPulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.88); opacity: 0.72; } }

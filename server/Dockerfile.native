@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+# LOCAL build only. Supply the pinned upstream checkout as --build-context native-source=../agent-wechat.
+# This compiles our own agent-wechat executable, never extracts SnowLuma binaries.
+FROM rust:1.93.1-bookworm AS native-build
+WORKDIR /build
+ENV CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+COPY --from=native-source /packages/native-client-rust/ ./
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/build/target \
+    cargo build --release --locked --package wx-native \
+    && install -Dm755 target/release/wx /out/wx
+
+FROM scratch AS native-artifact
+ARG NATIVE_SOURCE_REV=bf0400a3b3cde46727e38952752642f718d7ea63
+LABEL org.opencontainers.image.source="https://github.com/thisnick/agent-wechat" \
+      org.opencontainers.image.revision="${NATIVE_SOURCE_REV}"
+COPY --from=native-build /out/wx /usr/local/bin/wx
+COPY --from=native-source /LICENSE /usr/share/doc/agent-wechat-native/LICENSE
+COPY --from=native-source /packages/cli/THIRD_PARTY_NOTICES.txt /usr/share/doc/agent-wechat-native/THIRD-PARTY-NOTICES.txt
+COPY --from=native-build /build/crates/wechat-protocol/NOTICE /usr/share/doc/agent-wechat-native/NOTICE
+COPY --from=native-build /build/crates/wechat-protocol/fixtures/LICENSE-CITIZENLAB /usr/share/doc/agent-wechat-native/LICENSE-CITIZENLAB
+COPY --from=native-build /build/crates/wechat-protocol/vendor/silk/LICENSE-MIT /usr/share/doc/agent-wechat-native/LICENSE-SILK-MIT
+COPY --from=native-build /build/crates/wechat-protocol/vendor/silk/LICENSE-SDK /usr/share/doc/agent-wechat-native/LICENSE-SILK-SDK
+COPY --from=native-build /build/crates/wechat-media/NOTICE.md /usr/share/doc/agent-wechat-native/NOTICE-WXGF
+COPY --from=native-build /build/crates/wechat-media/LICENSE-CHATLOG /usr/share/doc/agent-wechat-native/LICENSE-CHATLOG
+CMD ["/usr/local/bin/wx", "--version"]

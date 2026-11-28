@@ -1,0 +1,46 @@
+# Linux all-in-one management entry point, including the bundled native client.
+# Do NOT run against the same data volume as an active headless gateway.
+services:
+  manager:
+    image: agent-wechat-onebot:manager
+    build:
+      context: .
+      target: manager
+    network_mode: host
+    user: "1000:1000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+    volumes:
+      - manager-data:/data
+    secrets:
+      - manager-bootstrap-token
+    environment:
+      BUNDLED_NATIVE: "1"
+      MANAGER_HOST: ${MANAGER_HOST:-127.0.0.1}
+      MANAGER_PORT: ${MANAGER_PORT:-5088}
+      MANAGER_DATA_DIR: /data
+      MANAGER_BOOTSTRAP_TOKEN_FILE: /run/secrets/manager-bootstrap-token
+    healthcheck:
+      # Check both processes; internal token stays inside this health process.
+      test: ["CMD", "node", "--input-type=module", "-e", "import{readFileSync}from'node:fs';try{const m=await fetch('http://127.0.0.1:'+(process.env.MANAGER_PORT||5088)+'/api/session');const n=await fetch('http://127.0.0.1:6174/v1/status',{headers:{Authorization:'Bearer '+readFileSync('/data/native/api-token','utf8').trim()}});const v=await n.json();process.exit(m.ok&&n.ok&&v.state==='ready'&&v.version?.product==='agent-wechat'?0:1)}catch{process.exit(1)}"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    stop_grace_period: 60s
+    restart: unless-stopped
+volumes:
+  manager-data:
+secrets:
+  manager-bootstrap-token:
+    file: ${MANAGER_BOOTSTRAP_TOKEN_PATH:-./secrets/manager-bootstrap-token}
