@@ -46,13 +46,13 @@ try {
   const dataRoot = resolve(process.env.MANAGER_DATA_DIR ?? './data');
   let env = process.env;
   if (bundled) {
-    const { startBundledNative } = await import('../src/bundled-native.js');
+    const { startBundledNative } = await import('../src/runtime/bundled-native.ts');
     native = await startBundledNative({ dataRoot, env, signal: controller.signal, log,
       onFatal: () => { process.exitCode = 1; void stop(); } });
     env = native.env;
     native.ready.catch(() => { if (!stopping) { log('bundled_native_not_ready'); process.exitCode = 1; void stop(); } });
   }
-  const { startManager } = await import('../src/manager.js');
+  const { startManager } = await import('../src/panel/legacy-server.ts');
   startup = startManager({
     dataRoot,
     webRoot: resolve(process.env.MANAGER_WEB_ROOT ?? './webui/dist'),

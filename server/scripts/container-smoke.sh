@@ -13,4 +13,4 @@ docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --pids-limit 128 --memory 512m \
   --tmpfs /tmp:rw,noexec,nosuid,size=128m,mode=1777 "$test_image"
 docker run --rm --network none --read-only --cap-drop ALL \
-  --security-opt no-new-privileges "$runtime_image" node --check src/index.js
+  --security-opt no-new-privileges "$runtime_image" node --check src/index.ts

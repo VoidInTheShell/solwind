@@ -36,6 +36,7 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
       - run: npm run check
       - run: npm test
 
@@ -73,15 +74,22 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
       - name: Assemble solwind-${{ inputs.version }}.tar.gz
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           out="solwind-${VERSION}"
-          mkdir -p "pkg/${out}/server" "pkg/${out}/web"
-          cp -r server/src server/scripts server/package.json server/package-lock.json server/LICENSE "pkg/${out}/server/"
+          mkdir -p "pkg/${out}/server" "pkg/${out}/web/src/lib" "pkg/${out}/docs/contract"
+          cp -r server/src server/scripts server/package.json server/package-lock.json server/tsconfig.json server/LICENSE "pkg/${out}/server/"
+          cp docs/contract/check-config-parity.mjs "pkg/${out}/docs/contract/"
+          cp web/src/lib/config-schema.ts "pkg/${out}/web/src/lib/"
           cp -r web/dist "pkg/${out}/web/dist"
+          (cd "pkg/${out}/server" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node --check src/index.ts)
+          rm -rf "pkg/${out}/server/node_modules"
           echo "${VERSION}" > "pkg/${out}/VERSION"
           git rev-parse HEAD > "pkg/${out}/COMMIT"
           tar -C pkg -czf "${out}.tar.gz" "${out}"

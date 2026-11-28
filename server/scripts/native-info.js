@@ -1,5 +1,5 @@
-import { loadConfig } from '../src/config.js';
-import { NativeClient } from '../src/native.js';
+import { loadConfig } from '../src/config/environment.ts';
+import { NativeClient } from '../src/native/client.ts';
 try {
   const config = loadConfig();
   const client = new NativeClient({ url: config.nativeUrl, token: config.nativeToken,

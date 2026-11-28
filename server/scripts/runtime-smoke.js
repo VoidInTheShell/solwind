@@ -4,14 +4,14 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { startFakeNative } from '../test/fake-native.js';
+import { startFakeNative } from '../test/fake-native.ts';
 import WebSocket from 'ws';
 
 const native = await startFakeNative();
 const directory = await mkdtemp(join(tmpdir(), 'onebot-cli-smoke-'));
 let child, ws;
 try {
-  child = spawn(process.execPath, ['src/index.js'], { env: {
+  child = spawn(process.execPath, ['src/index.ts'], { env: {
     ...process.env, WECHAT_URL: native.url, WECHAT_ACCOUNT_ID: native.accountId,
     WECHAT_TOKEN: 'fixture-native-token', WECHAT_TOKEN_FILE: '',
     ONEBOT_ACCESS_TOKEN: 'fixture-onebot-token', ONEBOT_ACCESS_TOKEN_FILE: '',

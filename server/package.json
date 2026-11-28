@@ -9,11 +9,11 @@
     "node": ">=24.22.1"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env src/index.js",
+    "start": "node --env-file-if-exists=.env src/index.ts",
     "manager": "node --env-file-if-exists=.env scripts/manager.js",
     "build:webui": "npm --prefix webui run build",
     "build:native": "bash scripts/build-native.sh",
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit && node ../docs/contract/check-config-parity.mjs",
     "check": "node scripts/check.js",
     "test:container": "bash scripts/container-smoke.sh",
@@ -24,6 +24,8 @@
     "ws": "8.22.1"
   },
   "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/ws": "^8.18.2",
     "typescript": "5.9.3"
   }
 }

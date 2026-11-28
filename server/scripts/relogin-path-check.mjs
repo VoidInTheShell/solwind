@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { startManager } from '../src/manager.js';
-import { startManagerFakeNative, FIXTURE_BOOTSTRAP, FIXTURE_PASSWORD, FIXTURE_NATIVE_TOKEN } from '../test/manager-fake-native.js';
+import { startManager } from '../src/panel/legacy-server.ts';
+import { startManagerFakeNative, FIXTURE_BOOTSTRAP, FIXTURE_PASSWORD, FIXTURE_NATIVE_TOKEN } from '../test/manager-fake-native.ts';
 
 process.umask(0o077);
 const dataRoot = mkdtempSync(join(tmpdir(), 'onebot-relogin-'));

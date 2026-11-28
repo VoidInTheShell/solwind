@@ -12,7 +12,7 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "types": []
+    "types": ["node"]
   },
-  "include": ["src/contract/**/*.ts"]
+  "include": ["src/**/*.ts"]
 }

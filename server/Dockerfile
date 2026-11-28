@@ -19,13 +19,15 @@ COPY scripts/native-info.js ./scripts/native-info.js
 COPY LICENSE ./LICENSE
 USER node
 STOPSIGNAL SIGTERM
-CMD ["node", "src/index.js"]
+CMD ["node", "src/index.ts"]
 
 # Isolated fixtures only: no real WeChat service, credentials, or profiles.
 FROM runtime AS test
 COPY test/ ./test/
 COPY scripts/ ./scripts/
-CMD ["sh", "-c", "npm run check && npm test -- --test-concurrency=4 && node scripts/runtime-smoke.js"]
+# Source typechecking runs in CI with devDependencies and the repo parity inputs.
+# This image intentionally proves production-dependency-only native TS execution.
+CMD ["sh", "-c", "node --test --test-concurrency=1 test/*.test.ts && node scripts/runtime-smoke.js"]
 
 # Native installation is independent of the frontend bundle for local cache reuse.
 FROM runtime AS native-runtime
@@ -58,7 +60,7 @@ CMD ["node", "scripts/manager.js"]
 FROM manager-base AS manager-test
 COPY test/ ./test/
 COPY scripts/ ./scripts/
-CMD ["sh", "-c", "npm run check && npm test -- --test-concurrency=4 && node scripts/runtime-smoke.js && node scripts/manager-runtime-smoke.js"]
+CMD ["sh", "-c", "node --test --test-concurrency=1 test/*.test.ts && node scripts/runtime-smoke.js && node scripts/manager-runtime-smoke.js"]
 
 # Real bundled daemon, no external network and no login/send requests.
 FROM manager AS bundled-test

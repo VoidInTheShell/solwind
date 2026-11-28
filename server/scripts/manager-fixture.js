@@ -2,8 +2,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { startManager } from '../src/manager.js';
-import { startManagerFakeNative, FIXTURE_BOOTSTRAP, FIXTURE_NATIVE_TOKEN, FIXTURE_PNG } from '../test/manager-fake-native.js';
+import { startManager } from '../src/panel/legacy-server.ts';
+import { startManagerFakeNative, FIXTURE_BOOTSTRAP, FIXTURE_NATIVE_TOKEN, FIXTURE_PNG } from '../test/manager-fake-native.ts';
 
 process.umask(0o077);
 const dataRoot = mkdtempSync(join(tmpdir(), 'onebot-manager-visual-'));
