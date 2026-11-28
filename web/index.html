@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Solwind</title>
+    <script>
+      try { var t = localStorage.getItem("solwind.theme"); if (t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark"); } catch (e) {}
+    </script>
+    <script>
+      // 白屏兜底：启动阶段出错时把原因显示出来，方便反馈。
+      (function () {
+        function show(msg) {
+          var r = document.getElementById("root");
+          if (!r || r.childElementCount) return;
+          r.innerHTML = '<div style="font:14px/1.6 system-ui,sans-serif;max-width:720px;margin:48px auto;padding:16px;border:1px solid #e5a;border-radius:8px">' +
+            "<b>Solwind 页面启动失败</b><br>请把下面的信息发给开发者：<pre style=\"white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:6px\"></pre></div>";
+          r.querySelector("pre").textContent = msg + "\n\n" + navigator.userAgent;
+        }
+        window.addEventListener("error", function (e) { show(String((e.error && e.error.stack) || e.message || (e.target && (e.target.src || e.target.href)) || e)); }, true);
+        window.addEventListener("unhandledrejection", function (e) { show(String((e.reason && e.reason.stack) || e.reason)); });
+        setTimeout(function () { show("8 秒内页面没有渲染出来（可能是脚本被拦截或浏览器版本过旧）。"); }, 8000);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
