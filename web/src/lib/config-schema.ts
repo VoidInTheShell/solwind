@@ -1132,11 +1132,11 @@ export const CONFIG: ConfigItem[] = [
    "reject",
    "queue"
   ],
-  "default": "reject",
+  "default": "queue",
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "直接返回失败 retcode 或短暂排队；排队可能造成延迟回复。",
+  "why": "默认排队等待（设计：超限排队而不是丢弃），排队可能造成延迟回复；也可改为直接返回失败 retcode。",
   "phase": "P2"
  },
  {
