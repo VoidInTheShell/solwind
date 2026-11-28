@@ -76,7 +76,10 @@ export async function startManagerFakeNative(options = {}) {
       }
       if (url.pathname === '/v1/status') {
         if (state.statusFailures) return error(res, 503, 'unavailable');
-        return json(res, 200, { serverId: state.serverId, state: 'ready', version: { product: 'agent-wechat', backend: 'native', apiVersion: 1, capabilities: ['native-login', 'events', 'scoped-tokens'] } });
+        return json(res, 200, { serverId: state.serverId, state: 'ready', pid: 1,
+          dataDir: '/synthetic-manager-native', ownershipGeneration: 'fixture-generation',
+          version: { product: 'agent-wechat', backend: 'native', version: '3.2.1', target: null,
+            apiVersion: 1, capabilities: ['native-login', 'events', 'scoped-tokens'] } });
       }
       if (state.forbidden) return error(res, 403, 'forbidden');
       if (url.pathname === '/v1/accounts') {

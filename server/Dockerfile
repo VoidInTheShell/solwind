@@ -47,7 +47,7 @@ CMD ["node", "scripts/manager.js"]
 # Default management image runs the locally compiled native client in the same container.
 FROM native-runtime AS manager
 LABEL io.agentwechat.native.source="https://github.com/thisnick/agent-wechat" \
-      io.agentwechat.native.revision="bf0400a3b3cde46727e38952752642f718d7ea63"
+      io.agentwechat.native.revision="807044926db334f38f09cffc280f6a72cd5d0a3a"
 COPY --from=webui-build /webui/dist/ ./webui/dist/
 COPY scripts/manager.js ./scripts/manager.js
 ENV MANAGER_DATA_DIR=/data MANAGER_WEB_ROOT=/app/webui/dist BUNDLED_NATIVE=1

@@ -57,14 +57,26 @@ export class Actions {
     return { group_id: this.store.peer('group', group.id), group_name: group.displayName ?? group.name ?? group.id,
       wechat: { native_id: group.id, member_count_known: false } };
   }
-  messageView(message) {
+  async sender(message) {
+    const sender = { user_id: this.store.peer('user', message.senderId), nickname: message.senderId };
+    if (message.threadId.endsWith('@chatroom')) {
+      // Saved member data is optional enrichment. An incomplete list or failed
+      // lookup must not stop intake or hide an otherwise usable text message.
+      let member;
+      try { member = await this.client.groupMember(message.threadId, message.senderId, this.signal); } catch { /* Use the native ID. */ }
+      sender.nickname = member?.nickname || message.senderId;
+      sender.card = member?.roomDisplayName || member?.nickname || message.senderId;
+    }
+    return sender;
+  }
+  async messageView(message) {
     if (message.accountId !== this.accountId || typeof message.id !== 'string' || typeof message.threadId !== 'string') fail('backend_identity_mismatch', 1500);
     if (message.recall || message.type !== 1 || typeof message.body !== 'string' || !message.senderId) fail('unsupported_or_recalled_message', 1400);
     const group = message.threadId.endsWith('@chatroom');
     return { time: timestamp(message.createdAt), message_type: group ? 'group' : 'private',
       message_id: this.store.message(message.id), real_id: this.store.message(message.id),
       message: [{ type: 'text', data: { text: message.body } }], raw_message: escapeCQ(message.body),
-      sender: { user_id: this.store.peer('user', message.senderId), nickname: message.senderId },
+      sender: await this.sender(message),
       ...(group ? { group_id: this.store.peer('group', message.threadId) } : {}),
       wechat: { native_message_id: message.id, thread_id: message.threadId, server_id: message.serverId } };
   }
@@ -80,7 +92,8 @@ export class Actions {
       if (!object(request) || typeof request.action !== 'string' || (request.params !== undefined && !object(request.params))) fail('invalid_request');
       const params = request.params ?? {};
       const data = await this.invoke(request.action, params);
-      result = { status: 'ok', retcode: 0, data };
+      const pendingSend = ['send_private_msg', 'send_group_msg', 'send_msg'].includes(request.action) && data.wechat?.pending === true;
+      result = { status: pendingSend ? 'async' : 'ok', retcode: pendingSend ? 1 : 0, data };
     } catch (error) {
       const known = error instanceof ActionError;
       const code = known ? error.code : (['idempotency_conflict', 'invalid_input'].includes(error.code) ? error.code : 'backend_unavailable');
@@ -114,7 +127,7 @@ export class Actions {
         const key = this.sendKey(p.idempotency_key);
         const record = this.store.send(key);
         if (!record) fail('send_not_found', 1404);
-        return this.inspect(key, record.payload, false);
+        return this.inspect(key, record.payload);
       }
       case 'get_wechat_capabilities': return { text: true, images: false, files: false, voice: false, video: false,
         mentions: false, quoted_replies: false, recall: false, group_management: false,
@@ -161,6 +174,10 @@ export class Actions {
     this.store.updateSend(key, { state: 'needs_review', errorCode: code });
     fail(code, 1504, { idempotency_key: key, needs_review: true });
   }
+  pending(key, intent, code = 'send_pending') {
+    this.store.updateSend(key, { state: 'inflight', nativeSendId: intent.id, errorCode: code });
+    return { message_id: null, idempotency_key: key, state: intent.state, wechat: { pending: true } };
+  }
   async perform(key, payload, fresh) {
     try { await this.verify(); }
     catch (error) {
@@ -186,38 +203,58 @@ export class Actions {
     }
     return this.settle(key, payload, intent, true);
   }
-  async inspect(key, payload, wait) {
-    if (this.store.send(key)?.state === 'conflict') fail('idempotency_conflict', 1400, { idempotency_key: key });
-    let intent;
-    try { intent = await this.client.sendByKey(key, this.signal); }
-    catch { return this.uncertain(key); }
-    return this.settle(key, payload, intent, wait);
+  async inspect(key, payload) {
+    if (!['prepared', 'conflict'].includes(this.store.send(key).state)) {
+      // Status is a successful read even when reconciliation finds a failed or
+      // uncertain send. Keep the durable result that settle/uncertain records.
+      try {
+        let intent;
+        try { intent = await this.client.sendByKey(key, this.signal); }
+        catch {
+          this.store.updateSend(key, { state: 'needs_review', errorCode: 'send_outcome_unknown' });
+          return this.sendStatus(key);
+        }
+        await this.settle(key, payload, intent, false);
+      } catch (error) { if (!(error instanceof ActionError)) throw error; }
+    }
+    return this.sendStatus(key);
+  }
+  sendStatus(key) {
+    const record = this.store.send(key);
+    return { message_id: record.messageId, idempotency_key: key, state: record.state,
+      wechat: { idempotency_key: key, state: record.state, native_send_id: record.nativeSendId,
+        recipient_delivery_confirmed: false, pending: record.state === 'inflight' } };
   }
   async settle(key, payload, intent, wait) {
     const deadline = Date.now() + (wait ? this.sendTimeoutMs : 0);
+    const budget = wait ? AbortSignal.timeout(this.sendTimeoutMs) : null;
+    const signal = budget ? AbortSignal.any([this.signal, budget].filter(Boolean)) : this.signal;
     while (true) {
-      if (intent.destination !== payload.threadId || intent.accountId !== this.accountId) return this.uncertain(key, 'send_identity_mismatch');
-      if (['failed', 'cancelled'].includes(intent.state)) {
+      if ((intent.kind === 'send' ? intent.threadId : intent.destination) !== payload.threadId || intent.accountId !== this.accountId) return this.uncertain(key, 'send_identity_mismatch');
+      if (['failed', 'cancelled', 'expired', 'unsupported'].includes(intent.state)) {
         this.store.updateSend(key, { state: intent.state, nativeSendId: intent.id, errorCode: 'native_send_failed' });
         fail('native_send_failed', 1500, { idempotency_key: key, state: intent.state });
       }
       if (intent.state === 'needs_review') return this.uncertain(key);
       this.store.updateSend(key, { nativeSendId: intent.id });
-      if (intent.state === 'accepted' && typeof intent.localMessageId === 'string' && intent.localMessageId) {
+      const localMessageId = intent.kind === 'send' ? intent.result?.messageIds?.[0] : intent.localMessageId;
+      if (wait && Date.now() >= deadline) return this.pending(key, intent);
+      if (intent.state === 'accepted' && typeof localMessageId === 'string' && localMessageId) {
         let projected;
-        try { projected = await this.client.message(intent.localMessageId, this.signal); }
-        catch { return this.uncertain(key, 'send_projection_pending'); }
+        try { projected = await this.client.message(localMessageId, signal); }
+        catch { return this.pending(key, intent, 'send_projection_pending'); }
         if (projected.threadId !== payload.threadId || projected.direction !== 'outgoing'
           || projected.senderId !== this.ownUsername || projected.type !== 1 || projected.body !== payload.text) {
           return this.uncertain(key, 'send_payload_mismatch');
         }
-        const record = this.store.updateSend(key, { state: 'accepted', messageId: this.store.message(intent.localMessageId), errorCode: null });
+        const record = this.store.updateSend(key, { state: 'accepted', messageId: this.store.message(localMessageId), errorCode: null });
         return this.receipt(record);
       }
-      if (Date.now() >= deadline) return this.uncertain(key, intent.state === 'accepted' ? 'send_projection_pending' : 'send_outcome_unknown');
-      await delay(200, undefined, { signal: this.signal });
-      try { intent = await this.client.send(intent.id, this.signal); }
-      catch { return this.uncertain(key); }
+      if (!wait || Date.now() >= deadline) return this.pending(key, intent, intent.state === 'accepted' ? 'send_projection_pending' : 'send_pending');
+      await delay(Math.min(200, deadline - Date.now()), undefined, { signal: this.signal });
+      if (Date.now() >= deadline) return this.pending(key, intent);
+      try { intent = await (intent.kind === 'send' ? this.client.sendJob(intent.id, signal) : this.client.send(intent.id, signal)); }
+      catch { return budget?.aborted ? this.pending(key, intent) : this.uncertain(key); }
     }
   }
 }

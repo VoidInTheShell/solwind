@@ -5,6 +5,14 @@ const PAGE_LIMIT = 10000;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const string = value => typeof value === 'string' && value.length > 0;
 
+// Classification only: transport calls, especially sends, remain single-attempt.
+// A future media caller can back off before retrying queue admission; 409/410
+// never authorize an automatic retry of a job or an uncertain send.
+export function nativeErrorPolicy(code, status) {
+  const retryable = status === 503 && code === 'media_queue_full';
+  return { retryable, retryWithBackoff: retryable, cancelled: status === 410 && code !== 'event_cursor_expired' };
+}
+
 export class NativeError extends Error {
   constructor(code, status = 0) {
     // Neither URLs, upstream error text, tokens nor message bodies belong in errors.
@@ -12,6 +20,7 @@ export class NativeError extends Error {
     this.name = 'NativeError';
     this.code = code;
     this.status = status;
+    Object.assign(this, nativeErrorPolicy(code, status));
   }
 }
 
@@ -196,7 +205,11 @@ export class NativeClient {
     let next = null;
     let count = 0;
     for (let page = 0; page < PAGE_LIMIT; page++) {
-      const result = await this.#request(`${this.#root}${resource}${next === null ? '' : `?cursor=${encodeURIComponent(next)}`}`, signal);
+      // v3 defaults contacts to friends. Preserve the prototype's cached catalog
+      // (including non-contacts) and keep the same filters on subsequent pages.
+      const query = new URLSearchParams(resource === 'contacts' ? { relation: 'all' } : {});
+      if (next !== null) query.set('cursor', next);
+      const result = await this.#request(`${this.#root}${resource}${query.size ? `?${query}` : ''}`, signal);
       if (!object(result) || !Array.isArray(result.items) || !(result.nextCursor === null || string(result.nextCursor))) invalid('invalid_response');
       count += result.items.length;
       if (count > PAGE_LIMIT) invalid('pagination_limit');
@@ -222,6 +235,14 @@ export class NativeClient {
   contact(id, signal) { return this.#entity('contacts', id, signal); }
   group(id, signal) { return this.#entity('groups', id, signal); }
 
+  async groupMember(room, username, signal) {
+    const result = await this.#request(`${this.#root}groups/${identifier(room)}/members/${identifier(username)}`, signal);
+    if (!object(result) || result.groupId !== room || result.username !== username
+      || !(result.member === null || (object(result.member) && result.member.id === username && result.member.username === username))) invalid('invalid_response');
+    if (result.member && ['nickname', 'roomDisplayName'].some(field => result.member[field] != null && typeof result.member[field] !== 'string')) invalid('invalid_response');
+    return result.member;
+  }
+
   async message(id, signal) {
     const result = await this.#entity('messages', id, signal);
     if (result.accountId !== this.#accountId || !string(result.threadId)
@@ -231,9 +252,10 @@ export class NativeClient {
   }
 
   #validateSend(result, { id, destination } = {}) {
+    const target = result?.kind === 'send' ? result.threadId : result?.destination;
     if (!object(result) || !string(result.id) || result.accountId !== this.#accountId
-      || !string(result.state) || !string(result.destination)
-      || (id !== undefined && result.id !== id) || (destination !== undefined && result.destination !== destination)) invalid('invalid_response');
+      || !string(result.state) || !string(target)
+      || (id !== undefined && result.id !== id) || (destination !== undefined && target !== destination)) invalid('invalid_response');
     return result;
   }
 
@@ -245,6 +267,11 @@ export class NativeClient {
   }
   async send(id, signal) {
     return this.#validateSend(await this.#request(`${this.#root}sends/${identifier(id)}`, signal), { id });
+  }
+  async sendJob(id, signal) {
+    const result = this.#validateSend(await this.#request(`${this.#root}jobs/${identifier(id)}`, signal), { id });
+    if (result.kind !== 'send') invalid('invalid_response');
+    return result;
   }
   async sendByKey(key, signal) {
     return this.#validateSend(await this.#request(`${this.#root}sends/by-idempotency-key?key=${encodeURIComponent(keyValue(key))}`, signal));
@@ -285,7 +312,8 @@ export class NativeClient {
           const code = this.#errorCode(payload, 'stream_failed');
           throw new NativeError(code, code === 'event_cursor_expired' ? 410 : 500);
         }
-        if (!object(payload) || !string(payload.kind) || !object(payload.data)
+        if (!object(payload) || !string(payload.kind)
+          || (['message.committed', 'message.updated'].includes(payload.kind) && !object(payload.data))
           || typeof payload.cursor !== 'string' || !/^\d{1,128}$/.test(payload.cursor)
           || (eventId !== undefined && eventId !== payload.cursor)
           || BigInt(payload.cursor) < last) invalid('invalid_response');

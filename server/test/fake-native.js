@@ -15,10 +15,11 @@ export async function startFakeNative(options = {}) {
       { id: 'wxid_other', nickname: 'Other fixture' }],
     groups: [{ id: 'group@chatroom', displayName: 'Fixture group' },
       { id: 'other@chatroom', displayName: 'Other group' }],
+    members: new Map(),
     cursor: '0', cursorExpired: false, dropSendResponse: false,
     sendState: 'accepted', projectionPending: false, sendModes: new Map(),
     postRequests: [], keyLookups: [], sendLookups: [], streamRequests: [],
-    messageLookups: [], listRequests: [], messages, streams,
+    messageLookups: [], listRequests: [], jobLookups: [], messages, streams,
     onAck: null, onPost: null,
     ...options,
   };
@@ -39,7 +40,8 @@ export async function startFakeNative(options = {}) {
     const result = { accountId, id: String(++nextMessage), threadId: 'wxid_friend',
       senderId: direction === 'incoming' ? 'wxid_friend' : ownUsername,
       type: 1, body: 'Synthetic fixture text', direction,
-      createdAt: '2026-01-02T03:04:05.000Z', mentions: null,
+      createdAt: '2026-01-02T03:04:05.000Z', mentions: { state: 'unknown', userIds: [], self: null, all: null, source: null },
+      appMessageType: null, quote: null, link: null, version: 'fixture-v1', media: [],
       serverId: '18446744073709551615', ...message };
     messages.set(result.id, result);
     return result;
@@ -59,7 +61,10 @@ export async function startFakeNative(options = {}) {
           state.statusFailures--;
           return json(res, 503, { error: { code: 'unavailable' } });
         }
-        return json(res, 200, { serverId: state.serverId, version: { apiVersion: state.apiVersion } });
+        return json(res, 200, { serverId: state.serverId, state: 'ready', pid: 1,
+          dataDir: '/synthetic-native', ownershipGeneration: 'fixture-generation',
+          version: { product: 'agent-wechat', backend: 'native', version: '3.2.1', target: null,
+            apiVersion: state.apiVersion, capabilities: ['native-login', 'events', 'text-send'] } });
       }
       if (parts[0] !== 'v1' || parts[1] !== 'accounts' || parts[2] !== accountId) return notFound(res);
       const resource = parts[3], id = parts[4];
@@ -67,10 +72,15 @@ export async function startFakeNative(options = {}) {
         if (!resource) return json(res, 200, state.account);
         if (resource === 'threads') return json(res, 200, { items: [], nextCursor: null, asOfEventCursor: state.cursor });
         if (resource === 'contacts' || resource === 'groups') {
+          if (resource === 'groups' && parts[5] === 'members' && parts[6]) {
+            const username = parts[6], member = state.members.get(`${id}:${username}`) ?? null;
+            return json(res, 200, { groupId: id, username, coverage: 'cached', state: member ? 'present' : 'unconfirmed', member });
+          }
           if (resource === 'contacts' && id && state.contactFailures > 0) {
             state.contactFailures--; return json(res, 503, { error: { code: 'unavailable' } });
           }
-          const catalog = state[resource];
+          const catalog = resource === 'contacts' && !id && url.searchParams.get('relation') !== 'all'
+            ? state.contacts.filter(item => item.relation === 'friend') : state[resource];
           if (id) return catalog.some(item => item.id === id)
             ? json(res, 200, catalog.find(item => item.id === id)) : notFound(res);
           state.listRequests.push({ resource, cursor: url.searchParams.get('cursor') });
@@ -83,16 +93,18 @@ export async function startFakeNative(options = {}) {
           state.messageLookups.push(id);
           return messages.has(id) ? json(res, 200, messages.get(id)) : notFound(res);
         }
-        if (resource === 'sends') {
+        if (resource === 'sends' || resource === 'jobs') {
           let intent;
           if (id === 'by-idempotency-key') {
             const key = url.searchParams.get('key');
             state.keyLookups.push(key);
             intent = byKey.get(key);
           } else {
-            state.sendLookups.push(id);
+            (resource === 'jobs' ? state.jobLookups : state.sendLookups).push(id);
             intent = sends.find(item => item.id === id);
+            if (resource === 'sends' && intent?.kind === 'send') return notFound(res);
           }
+          await state.onSendLookup?.(intent, resource);
           return intent ? json(res, 200, intent) : notFound(res);
         }
         if (resource === 'events' && id === 'stream') {
@@ -136,7 +148,8 @@ export async function startFakeNative(options = {}) {
           const message = mode.projectionPending ? null : makeMessage({ threadId: body.threadId, body: body.text }, 'outgoing');
           intent = { id: String(++nextSend), accountId, destination: body.threadId,
             state: mode.sendState ?? state.sendState, localMessageId: message?.id ?? null,
-            idempotencyKey: key };
+            clientId: 'fixture-client', serverId: message?.serverId ?? null, errorCode: null,
+            createdAt: '2026-01-02T03:04:05.000Z' };
           sends.push(intent);
           byKey.set(key, intent);
         }
@@ -162,11 +175,20 @@ export async function startFakeNative(options = {}) {
     async emit(message = {}, { origin = 'live', direction = 'incoming' } = {}) {
       const stored = makeMessage(message, direction);
       const event = { cursor: String(BigInt(state.cursor) + 1n), kind: 'message.committed',
-        createdAt: stored.createdAt, data: { accountId, messageId: stored.id,
+        createdAt: '2026-01-02T03:04:05.000Z', data: { messageId: stored.id,
           threadId: stored.threadId, origin, direction } };
       state.cursor = event.cursor;
       events.push(event);
       broadcast(event);
+      return event;
+    },
+    async update(id, patch = {}) {
+      const stored = messages.get(id);
+      Object.assign(stored, patch);
+      const event = { cursor: String(BigInt(state.cursor) + 1n), kind: 'message.updated',
+        createdAt: '2026-01-02T03:05:35.000Z', data: { messageId: id, threadId: stored.threadId,
+          origin: 'live', direction: stored.direction } };
+      state.cursor = event.cursor; events.push(event); broadcast(event);
       return event;
     },
     // Re-send the *same* source cursor, not a new event referring to an old message.

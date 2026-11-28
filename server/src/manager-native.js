@@ -1,17 +1,20 @@
 import { validateEndpoint } from './settings.js';
 import { safeAvatar } from './manager-image.js';
 import { ManagerError, fail, plain, safeText } from './manager-storage.js';
+import { nativeErrorPolicy } from './native.js';
 
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const NATIVE_CODES = new Set(['unauthorized', 'forbidden', 'owner_token_required', 'account_not_found', 'not_found',
   'operation_in_progress', 'idempotency_conflict', 'invalid_request', 'account_alias_conflict', 'auth_required',
   'login_challenge_superseded', 'login_challenge_unavailable', 'account_identity_mismatch', 'account_device_mismatch',
   'account_database_password_mismatch', 'profile_identity_unavailable', 'profile_keys_unavailable', 'profile_database_unavailable',
-  'profile_changed_during_login', 'profile_resource_limit', 'profile_cipher_unavailable', 'profile_io_failed', 'profile_unavailable']);
+  'profile_changed_during_login', 'profile_resource_limit', 'profile_cipher_unavailable', 'profile_io_failed', 'profile_unavailable',
+  'idempotency_key_expired', 'operation_expired', 'media_queue_full', 'media_cancelled', 'voice_cancelled', 'media_job_not_retryable']);
 export class ManagerNativeError extends ManagerError {
   constructor(code, nativeStatus = 0) {
     super(code, nativeStatus === 409 ? 409 : 502);
     this.nativeStatus = nativeStatus;
+    Object.assign(this, nativeErrorPolicy(code, nativeStatus));
   }
 }
 const invalid = () => { throw new ManagerNativeError('native_invalid_response'); };

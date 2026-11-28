@@ -99,7 +99,7 @@ API/schema 与实现边界见 [管理契约](docs/management-contract.md)、[后
 
 按照[上游连接指南](../agent-wechat/docs/src/content/docs/setup/connect.mdx)先完成 `wx serve`、账号创建和 `wx auth login`。如果接管已有官方 profile，必须停止官方微信并备份；新 profile 不包含完整旧历史。
 
-为网关准备仅绑定该账号、具有 `read` 和 `send` scope 的 API token。不要把 daemon 的管理 token 当作对外 OneBot token。上游基线：`bf0400a3b3cde46727e38952752642f718d7ea63`。
+为网关准备仅绑定该账号、具有 `read` 和 `send` scope 的 API token。不要把 daemon 的管理 token 当作对外 OneBot token。上游基线：`v3.2.1`（`807044926db334f38f09cffc280f6a72cd5d0a3a`）；逐项核对见 [接口审计](docs/upstream-v3.2.1-audit.md)。
 
 ### 2. 配置本地运行
 
@@ -176,10 +176,13 @@ curl http://127.0.0.1:5700/healthz
 
 ### 发送结果与幂等
 
-- `retcode: 0` 只表示上游确认接受且本地文本投影匹配，**不表示收件人手机已确认收到**。
+- 发送操作的 `status: "ok", retcode: 0` 表示上游确认接受且本地文本投影匹配，**不表示收件人手机已确认收到**。
 - 建议每个业务请求提供稳定的 `idempotency_key`。同 key 同内容复用结果，同 key 不同内容拒绝；`echo` 不充当幂等 key。
 - 不提供 key 时，每次调用生成新 key；消费端自行重试整个 API 请求仍可能重复发送。
-- 超时、丢响应或原生 `needs_review` 返回 `1504`，data 含 key。使用 `get_wechat_send_status` 只读核对，不要直接换 key 重发。
+- 请求超时、丢响应或原生 `needs_review` 返回 `1504`，data 含 key。使用 `get_wechat_send_status` 只读核对，不要直接换 key 重发。
+- 发送等待最多持续 `sendTimeoutMs`；到期仍为 `queued`、`submitting`、`running` 或已接受但投影未就绪时，返回 `status: "async", retcode: 1`，data 含 `message_id: null`、`idempotency_key`、上游 `state` 和 `wechat.pending: true`，记录保留为 `inflight`。
+- `get_wechat_send_status` 对已有记录返回 `status: "ok", retcode: 0`；data 的 `state` 为当前持久化状态（如 `inflight`、`accepted`、`needs_review`、`failed`），`message_id` 在投影确认后提供。状态查询本身成功不代表发送成功；1503 仍只用于账号未就绪或服务繁忙。
+- 流式语音可能在 90 秒后才提交且媒体尚未就绪，仍只输出一次现有“不支持类型”通知；`message.updated` 只记录游标，不重复推送，消息查询直接读取上游最新版本。未实现任何语音格式假设或转码。
 - 确定未开始网络提交的 `prepared` 记录，可在恢复后以同 key 显式重试；`inflight` / 不确定记录永不自动二次 POST。
 - 原生 key 冲突保持失败，不能通过后续查询把别人的消息误认成当前请求成功。
 
@@ -214,7 +217,7 @@ docker compose run --rm --no-deps onebot node scripts/native-info.js
 - 默认从源游标 0 读取；源日志有限。遇到 `event_cursor_expired` 停止 intake 并显示不健康，**不自动跳过缺口**。首次接入可选定初始 snapshot 游标；已有进度的缺口需停机、备份并人工核对恢复，本版本无自动回填工具。
 - `backend_identity_mismatch`：检查 daemon 或账号是否被替换，不要删除数据库绕过检查。
 - `unknown_id_use_list_or_incoming_event`：先获取对应 ID 映射，不能凭昵称或任意字符串指定目标。
-- `send_projection_pending`：上游可能已接受，但消息本地投影未就绪。保留 key，稍后只读查询，不盲重发。
+- 异步发送／投影未就绪：保留 key，稍后通过 `get_wechat_send_status` 只读查询，不盲重发。
 - 适配器不设置已读、不修改好友/群、不隐式发起微信登录；管理模式仅显式请求登录，并在确认在线后按策略启动网关。未知事件不冒充已实现的 notice。仅普通群 `@chatroom` 被识别为群，企业等命名空间不保证兼容。
 - 使用真实微信账号仍有客户端兼容、协议变化和风控风险；遵守服务规则，只操作获授权账号。
 

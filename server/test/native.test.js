@@ -4,6 +4,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { NativeClient, NativeError } from '../src/native.js';
+import { ManagerNative, ManagerNativeError } from '../src/manager-native.js';
 
 const accountId = 'test-account';
 const token = 'private-test-token';
@@ -14,7 +15,7 @@ const json = (res, value, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(value));
 };
-const frame = (n, extra = {}) => `id: ${n}\ndata: ${JSON.stringify({ cursor: String(n), kind: 'message.created', data: { messageId: 'm' }, ...extra })}\n\n`;
+const frame = (n, extra = {}) => `id: ${n}\ndata: ${JSON.stringify({ cursor: String(n), kind: 'message.committed', createdAt: '2026-01-02T03:04:05Z', data: { messageId: 'm', threadId: 'peer', origin: 'live', direction: 'incoming' }, ...extra })}\n\n`;
 const stream = res => res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
 const body = async req => {
   let result = '';
@@ -46,6 +47,57 @@ async function fake(t, handler, options = {}) {
   return { server, url, client: new NativeClient({ url, token, accountId, ...options }) };
 }
 const collect = async iterable => { const items = []; for await (const item of iterable) items.push(item); return items; };
+
+test('v3.2.1 media errors classify queue backoff, cancellation and nonretryable conflict without transport retries', async t => {
+  let status, errorCode, requests = 0;
+  const { client, url } = await fake(t, (_req, res) => {
+    requests++; json(res, { error: { code: errorCode } }, status);
+  });
+  const manager = new ManagerNative({ url, token });
+  for (const [httpStatus, nativeCode, retryable, cancelled] of [
+    [503, 'media_queue_full', true, false], [410, 'media_cancelled', false, true],
+    [410, 'voice_cancelled', false, true], [409, 'media_job_not_retryable', false, false],
+    [409, 'idempotency_conflict', false, false], [410, 'event_cursor_expired', false, false],
+  ]) {
+    status = httpStatus; errorCode = nativeCode;
+    const before = requests;
+    await assert.rejects(client.account(), error => {
+      assert.ok(error instanceof NativeError); assert.equal(error.code, nativeCode);
+      assert.equal(error.retryable, retryable); assert.equal(error.retryWithBackoff, retryable);
+      assert.equal(error.cancelled, cancelled); return true;
+    });
+    if (nativeCode !== 'event_cursor_expired') await assert.rejects(manager.account(accountId), error => {
+      assert.ok(error instanceof ManagerNativeError); assert.equal(error.code, nativeCode);
+      assert.equal(error.retryWithBackoff, retryable); assert.equal(error.cancelled, cancelled); return true;
+    });
+    assert.equal(requests - before, nativeCode === 'event_cursor_expired' ? 1 : 2);
+  }
+});
+
+test('v3.2.1 send lookup accepts MediaJob thread identity and polls jobs without coercing native IDs', async t => {
+  const jobId = '18446744073709551615';
+  let job = { id: jobId, accountId, kind: 'send', threadId: 'peer', state: 'running', phase: 'uploading' };
+  const { client } = await fake(t, (req, res) => {
+    assert.ok(req.url === `${root}/jobs/${jobId}` || req.url === `${root}/sends/by-idempotency-key?key=job-key`);
+    json(res, job);
+  });
+  assert.deepEqual(await client.sendByKey('job-key'), job);
+  assert.equal((await client.sendJob(jobId)).id, jobId);
+  job = { ...job, accountId: 'wrong-account' };
+  await assert.rejects(client.sendByKey('job-key'), code('invalid_response'));
+  job = { ...job, accountId, kind: 'download', destination: 'peer' };
+  await assert.rejects(client.sendJob(jobId), code('invalid_response'));
+});
+
+test('unknown SSE kinds pass through future payload shapes without interrupting intake', async t => {
+  const { client } = await fake(t, (_req, res) => {
+    stream(res);
+    res.end(frame(1, { kind: 'future.event', data: null }) + frame(2, { kind: 'future.event', data: ['fixture'] }) + frame(3));
+  });
+  const events = await collect(client.watch());
+  assert.deepEqual(events.map(event => event.cursor), ['1', '2', '3']);
+  assert.equal(events[0].data, null);
+});
 
 // URL and option failures happen locally, before any connection or mutation.
 test('validates transport URL, token, identifiers and bounded options without leaking inputs', () => {
@@ -114,7 +166,8 @@ test('list follows ALL opaque cursor pages, filtering tombstones for each resour
   const { client } = await fake(t, (req, res) => {
     requests.push(req.url);
     const url = new URL(req.url, 'http://localhost');
-    if (!url.search) return json(res, { items: [{ id: '1' }, { id: 'gone', deleted: true, version: '2' }], nextCursor: 'opaque/a?&# +=' });
+    if (url.pathname.endsWith('/contacts')) assert.equal(url.searchParams.get('relation'), 'all');
+    if (!url.searchParams.has('cursor')) return json(res, { items: [{ id: '1' }, { id: 'gone', deleted: true, version: '2' }], nextCursor: 'opaque/a?&# +=' });
     assert.equal(url.searchParams.get('cursor'), 'opaque/a?&# +=');
     json(res, { items: [{ id: '2', displayName: '第二页' }], nextCursor: null });
   });
@@ -315,8 +368,8 @@ test('external cancellation works before HTTP request and during a JSON body rea
 test('SSE handles byte-split UTF-8, CRLF and multiline JSON, duplicate and huge exact decimal cursors', async t => {
   const start = '900719925474099312345';
   const n = '900719925474099312346';
-  const expected = { cursor: n, kind: 'message.created', data: { text: '🦊你好' } };
-  const wire = `:keepalive\r\n\r\nevent: native\r\nid: ${n}\r\ndata: {"cursor":"${n}",\r\ndata: "kind":"message.created","data":{"text":"🦊你好"}}\r\n\r\n${frame(n, expected)}`;
+  const expected = { cursor: n, kind: 'message.committed', createdAt: '2026-01-02T03:04:05Z', data: { text: '🦊你好' } };
+  const wire = `:keepalive\r\n\r\nevent: native\r\nid: ${n}\r\ndata: {"cursor":"${n}",\r\ndata: "kind":"message.committed","createdAt":"${expected.createdAt}","data":{"text":"🦊你好"}}\r\n\r\n${frame(n, expected)}`;
   const { client } = await fake(t, async (req, res) => {
     assert.equal(req.url, `${root}/events/stream?after=${start}`);
     assert.equal(req.headers.accept, 'text/event-stream');

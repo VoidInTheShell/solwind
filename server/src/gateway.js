@@ -93,7 +93,7 @@ export async function startGateway(config, { log = code => console.error(JSON.st
             message_type: group ? 'group' : 'private', sub_type: group ? 'normal' : 'other',
             message_id: store.message(msg.id), user_id: userId,
             message: [{ type: 'text', data: { text: msg.body } }], raw_message: escapeCQ(msg.body), font: 0,
-            sender: { user_id: userId, nickname: msg.senderId },
+            sender: await actions.sender(msg),
             ...(group ? { group_id: store.peer('group', msg.threadId) } : {}),
             wechat: { native_message_id: msg.id, thread_id: msg.threadId, server_id: msg.serverId,
               // Preserve mention facts without inventing a text offset or a supported outbound @ segment.
@@ -101,6 +101,9 @@ export async function startGateway(config, { log = code => console.error(JSON.st
         }
       }
     }
+    // message.updated (including late streamed voice media) only advances the
+    // source cursor: never enqueue the message again. Message/media lookups go
+    // directly to the daemon, without a stale commit-time projection cache.
     // Cursor/outbox persist before the native ACK. Replayed source events cannot enqueue twice.
     store.acceptEvent(event.cursor, output);
     await client.ack(store.cursor, signal);

@@ -35,6 +35,11 @@ function failed(result, message, retcode) {
   if (retcode !== undefined) assert.equal(result.retcode, retcode);
   return result.data;
 }
+function pending(result, key, state) {
+  assert.deepEqual(result, { status: 'async', retcode: 1,
+    data: { message_id: null, idempotency_key: key, state, wechat: { pending: true } } });
+  return result.data;
+}
 function safeId(id) { assert.ok(Number.isSafeInteger(id) && id > 0, `Not a safe OneBot ID: ${id}`); }
 
 async function fixture(t, nativeOptions = {}, overrides = {}) {
@@ -246,7 +251,8 @@ test('same idempotency key executes once concurrently and after restart; conflic
   assert.deepEqual(ok(await h.request('send_private_msg', params)), receipt);
   assert.equal(h.native.state.postRequests.length, 1);
   assert.equal(h.native.sends.length, 1);
-  assert.deepEqual(ok(await h.request('get_wechat_send_status', { idempotency_key: params.idempotency_key })), receipt);
+  const status = ok(await h.request('get_wechat_send_status', { idempotency_key: params.idempotency_key }));
+  assert.equal(status.state, 'accepted'); assert.equal(status.message_id, receipt.message_id);
   assert.ok(h.native.state.keyLookups.includes(params.idempotency_key));
 });
 
@@ -278,7 +284,8 @@ test('incoming private/group text commits before ACK and remains durable without
   const privateEvent = await h.native.emit({ id: '90071992547409931234', body: 'private [CQ:literal] & text' });
   await h.ack(privateEvent);
   const groupEvent = await h.native.emit({ id: '90071992547409931235', threadId: 'group@chatroom',
-    senderId: 'wxid_other', body: 'group fixture', mentions: ['wxid_self'] });
+    senderId: 'wxid_other', body: 'group fixture',
+    mentions: { state: 'known', userIds: ['wxid_self'], self: true, all: false, source: 'msgsource.atuserlist' } });
   await h.ack(groupEvent);
   assert.deepEqual(commits.slice(0, 2), [
     { cursor: privateEvent.cursor, storedCursor: privateEvent.cursor, pending: 1 },
@@ -314,7 +321,7 @@ test('incoming private/group text commits before ACK and remains durable without
   assert.equal(direct.wechat.server_id, HUGE_SERVER_ID);
   assert.equal(room.message_type, 'group');
   assert.equal(room.group_id, group.group_id);
-  assert.deepEqual(room.wechat.mentions, ['wxid_self']);
+  assert.deepEqual(room.wechat.mentions, { state: 'known', userIds: ['wxid_self'], self: true, all: false, source: 'msgsource.atuserlist' });
   assert.equal(room.sender.user_id, room.user_id);
   assert.equal(ok(await h.request('get_msg', { message_id: direct.message_id })).wechat.native_message_id, '90071992547409931234');
   // The journal can repeat the exact last source event; a later sentinel gives
@@ -389,6 +396,171 @@ test('nontext and unknown direct senders produce explicit unsupported notices, n
   assert.equal(socket.values.filter(value => value.post_type === 'message').length, 0);
 });
 
+test('late streaming voice commits once without media and updates persist across restart without a second push', async t => {
+  const h = await fixture(t);
+  await h.ready();
+  // The daemon's 90-second hold is represented by source timestamps, not a
+  // ninety-second sleep or a gateway deadline. No media route is needed.
+  const committed = await h.native.emit({ id: 'wxid_fixture_voice_message', type: 34, body: null, media: [],
+    createdAt: '2026-01-02T03:02:35.000Z' });
+  await h.ack(committed);
+  assert.equal(h.gateway.store.pendingCount(), 1);
+  const notice = h.gateway.store.pending()[0].event;
+  assert.equal(notice.notice_type, 'wechat_unsupported_message');
+  assert.equal(notice.wechat.native_type, 34);
+  assert.equal(notice.wechat.reason, 'only_text_supported');
+  const updated = await h.native.update(committed.data.messageId, { version: 'fixture-voice-v2' });
+  await h.ack(updated);
+  assert.equal(h.gateway.store.pendingCount(), 1);
+  assert.equal(h.gateway.store.cursor, updated.cursor);
+  await h.restart(); await h.ready();
+  assert.equal(h.gateway.store.pendingCount(), 1);
+  assert.equal((await h.gateway.client.message(committed.data.messageId)).version, 'fixture-voice-v2');
+  const connection = await h.connect();
+  await connection.next(value => value.wechat?.native_message_id === committed.data.messageId);
+  const later = await h.native.update(committed.data.messageId, { version: 'fixture-voice-v3' });
+  await h.ack(later);
+  assert.equal(h.gateway.store.pendingCount(), 0);
+  assert.equal(connection.values.filter(value => value.wechat?.native_message_id === committed.data.messageId).length, 1);
+  assert.equal((await h.gateway.client.message(committed.data.messageId)).version, 'fixture-voice-v3');
+});
+
+test('voice encoded as OPUS_RAW, AMR or SILK retains the same unsupported notice and never fetches media', async t => {
+  const h = await fixture(t); await h.ready();
+  for (const header of ['#!OPUS_RAW_V1', '#!AMR', '#!SILK_V3']) {
+    // NativeMessage.media is always empty. The encoding lives behind media
+    // routes, which intentionally do not exist in this text-only fake server.
+    const event = await h.native.emit({ type: 34, body: header, media: [] });
+    await h.ack(event);
+    const notice = h.gateway.store.pending().at(-1).event;
+    assert.equal(notice.notice_type, 'wechat_unsupported_message');
+    assert.equal(notice.wechat.native_type, 34);
+    assert.equal(notice.wechat.reason, 'only_text_supported');
+    assert.equal(Object.hasOwn(notice, 'message'), false);
+  }
+  assert.equal(h.gateway.store.pendingCount(), 3);
+  assert.equal(h.gateway.status().good, true);
+});
+
+test('text updates do not push twice and get_msg reads the latest upstream version', async t => {
+  const h = await fixture(t); await h.ready();
+  const event = await h.native.emit({ body: 'fixture first version' }); await h.ack(event);
+  const messageId = h.gateway.store.pending()[0].event.message_id;
+  const updated = await h.native.update(event.data.messageId, { body: 'fixture latest version', version: 'v2' });
+  await h.ack(updated);
+  assert.equal(h.gateway.store.pendingCount(), 1);
+  assert.equal(ok(await h.request('get_msg', { message_id: messageId })).message[0].data.text, 'fixture latest version');
+});
+
+test('group sender card uses nickname when roomDisplayName is empty or missing and degrades for unknown members', async t => {
+  const h = await fixture(t); await h.ready();
+  for (const card of ['', undefined, 'Fixture room card']) {
+    const member = { id: 'wxid_other', username: 'wxid_other', nickname: 'Fixture member', roomDisplayName: card };
+    h.native.state.members.set('group@chatroom:wxid_other', member);
+    const event = await h.native.emit({ threadId: 'group@chatroom', senderId: 'wxid_other' }); await h.ack(event);
+    const output = h.gateway.store.pending().at(-1).event;
+    assert.equal(output.sender.nickname, member.nickname);
+    assert.equal(output.sender.card, card || member.nickname);
+    assert.equal(ok(await h.request('get_msg', { message_id: output.message_id })).sender.card, card || member.nickname);
+  }
+  h.native.state.members.clear();
+  const unknown = await h.native.emit({ threadId: 'group@chatroom', senderId: 'wxid_other' }); await h.ack(unknown);
+  assert.equal(h.gateway.store.pending().at(-1).event.sender.card, 'wxid_other');
+});
+
+for (const state of ['queued', 'submitting', 'running', 'accepted']) for (const action of ['send_private_msg', 'send_group_msg', 'send_msg']) test(`${action} returns async at the deadline for ${state} and status queries succeed`, async t => {
+  const h = await fixture(t, { sendState: state, projectionPending: state === 'accepted' }, { sendTimeoutMs: 25 }); await h.ready();
+  const { friend, group } = await h.mappings();
+  const key = 'fixture-pending-key';
+  const target = action === 'send_group_msg' ? { group_id: group.group_id } : { user_id: friend.user_id };
+  const params = { ...target, message: 'fixture delayed acceptance', idempotency_key: key };
+  // Await the response while the daemon remains pending. The request helper's
+  // independent timeout would fail if settlement still waited for a terminal state.
+  pending(await h.request(action, params), key, state);
+  assert.equal(h.gateway.store.send(key).state, 'inflight');
+  const status = ok(await h.request('get_wechat_send_status', { idempotency_key: key }));
+  assert.equal(status.state, 'inflight'); assert.equal(status.message_id, null);
+  assert.equal(status.wechat.pending, true);
+  h.native.sends[0].state = 'accepted';
+  if (state === 'accepted') {
+    const projected = await h.native.emit({ threadId: h.native.sends[0].destination, body: params.message }, { origin: 'local_send', direction: 'outgoing' });
+    h.native.sends[0].localMessageId = projected.data.messageId;
+  }
+  const accepted = ok(await h.request('get_wechat_send_status', { idempotency_key: key }));
+  assert.equal(accepted.state, 'accepted'); safeId(accepted.message_id);
+  assert.equal(h.native.state.postRequests.length, 1);
+});
+
+test('a slow status poll cannot hold a pending action past its local wait budget', async t => {
+  const h = await fixture(t, { sendState: 'queued' }, { sendTimeoutMs: 250 }); await h.ready();
+  const { friend } = await h.mappings();
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  h.native.state.onSendLookup = () => stalled;
+  try {
+    const response = await Promise.race([
+      h.request('send_private_msg', { user_id: friend.user_id, message: 'fixture slow read', idempotency_key: 'fixture-slow-poll' }),
+      delay(700).then(() => { throw new Error('Action exceeded the local wait budget'); }),
+    ]);
+    pending(response, 'fixture-slow-poll', 'queued');
+    assert.ok(h.native.state.sendLookups.length > 0);
+    assert.equal(h.gateway.store.send('fixture-slow-poll').state, 'inflight');
+  } finally { release(); }
+});
+
+test('pending sends use HTTP 200 and preserve WebSocket echo with the standard async result', async t => {
+  const h = await fixture(t, { sendState: 'queued' }, { sendTimeoutMs: 25 }); await h.ready();
+  const { friend } = await h.mappings();
+  const params = { user_id: friend.user_id, message: 'fixture async transport', idempotency_key: 'fixture-async-http' };
+  const response = await fetch(`${h.base()}/`, { method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'send_private_msg', params }), signal: AbortSignal.timeout(3000) });
+  assert.equal(response.status, 200);
+  pending(await response.json(), params.idempotency_key, 'queued');
+  const socket = await h.connect('/api');
+  const { echo, ...reply } = await socket.call('send_private_msg', { ...params, idempotency_key: 'fixture-async-ws' }, { fixture: 1 });
+  assert.deepEqual(echo, { fixture: 1 });
+  pending(reply, 'fixture-async-ws', 'queued');
+});
+
+test('an accepted send with a slow projection read returns async at its deadline without needs_review', async t => {
+  const h = await fixture(t, {}, { sendTimeoutMs: 25 }); await h.ready();
+  const { friend } = await h.mappings();
+  const read = h.gateway.client.message.bind(h.gateway.client);
+  h.gateway.client.message = async (id, signal) => {
+    await delay(1000, undefined, { signal });
+    return read(id, signal);
+  };
+  const response = await Promise.race([
+    h.request('send_private_msg', { user_id: friend.user_id, message: 'fixture slow projection', idempotency_key: 'fixture-slow-projection' }),
+    delay(500).then(() => { throw new Error('Projection read exceeded the local wait budget'); }),
+  ]);
+  pending(response, 'fixture-slow-projection', 'accepted');
+  assert.equal(h.gateway.store.send('fixture-slow-projection').state, 'inflight');
+});
+
+for (const transfer of ['large-file', 'original-quality-video']) for (const terminal of ['failed', 'needs_review', 'cancelled']) test(`${transfer} upload returns async at the deadline then status reports ${terminal} without resending`, async t => {
+  const h = await fixture(t, {}, { sendTimeoutMs: 250 }); await h.ready();
+  const { friend } = await h.mappings();
+  const key = `fixture-upload-${terminal}`;
+  // Reconcile a previously persisted intent. Outbound files/video remain
+  // unsupported; a read-only job response exercises the shared settlement path.
+  const payload = { threadId: 'wxid_friend', text: 'fixture upload state' };
+  const intent = await h.gateway.client.sendText(payload.threadId, payload.text, key);
+  h.gateway.store.beginSend(key, payload); h.gateway.store.updateSend(key, { state: 'inflight' });
+  Object.assign(h.native.sends[0], { kind: 'send', threadId: payload.threadId, state: 'running', phase: 'uploading',
+    totalBytes: (transfer === 'large-file' ? 26 : 1) * 1024 * 1024, result: { cdnUploadFailure: { code: 'fixture-retry' } } });
+  delete h.native.sends[0].destination;
+  pending(await h.request('send_private_msg', { user_id: friend.user_id, message: payload.text, idempotency_key: key }), key, 'running');
+  assert.ok(h.native.state.jobLookups.includes(intent.id), 'poll the media job before the deadline');
+  assert.equal(h.gateway.store.send(key).state, 'inflight');
+  h.native.sends[0].state = terminal;
+  const status = ok(await h.request('get_wechat_send_status', { idempotency_key: key }));
+  assert.equal(status.state, terminal); assert.equal(status.message_id, null);
+  assert.equal(h.gateway.store.send(key).state, terminal);
+  assert.equal(h.native.state.postRequests.length, 1);
+});
+
 for (const recovery of ['same-key retry after restart', 'read-only status lookup']) {
   test(`lost POST response: ${recovery} recovers acceptance without resending`, async t => {
     const h = await fixture(t, { dropSendResponse: true });
@@ -404,7 +576,13 @@ for (const recovery of ['same-key retry after restart', 'read-only status lookup
       await h.restart();
       await h.ready();
       receipt = ok(await h.request('send_private_msg', params));
-    } else receipt = ok(await h.request('get_wechat_send_status', { idempotency_key: params.idempotency_key }));
+    } else {
+      const status = ok(await h.request('get_wechat_send_status', { idempotency_key: params.idempotency_key }));
+      assert.equal(status.state, 'accepted');
+      const { pending: isPending, ...wechat } = status.wechat;
+      assert.equal(isPending, false);
+      receipt = { message_id: status.message_id, wechat };
+    }
     assert.equal(receipt.wechat.state, 'accepted');
     assert.equal(receipt.wechat.native_send_id, h.native.sends[0].id);
     assert.equal(receipt.wechat.recipient_delivery_confirmed, false);
@@ -427,6 +605,8 @@ test('needs_review remains explicit and repeated same-key attempts are read-only
   assert.equal(h.native.state.postRequests.length, 1);
   assert.deepEqual(h.native.state.keyLookups, ['review-key']);
   assert.equal(h.gateway.store.send('review-key').state, 'needs_review');
+  const status = ok(await h.request('get_wechat_send_status', { idempotency_key: 'review-key' }));
+  assert.equal(status.state, 'needs_review'); assert.equal(status.message_id, null);
 });
 
 test('accepted send without a local projection is not claimed successful; status lookup can recover later', async t => {
@@ -434,11 +614,12 @@ test('accepted send without a local projection is not claimed successful; status
   await h.ready();
   const { friend } = await h.mappings();
   const params = { user_id: friend.user_id, message: 'projection pending', idempotency_key: 'projection-key' };
-  failed(await h.request('send_private_msg', params), 'send_projection_pending', 1504);
+  pending(await h.request('send_private_msg', params), params.idempotency_key, 'accepted');
   assert.equal(h.native.state.postRequests.length, 1);
-  assert.ok(h.native.state.sendLookups.length >= 1, 'settling polls GET by native send ID');
   assert.equal(h.gateway.store.send('projection-key').messageId, null);
-  failed(await h.request('get_wechat_send_status', { idempotency_key: 'projection-key' }), 'send_projection_pending', 1504);
+  const status = ok(await h.request('get_wechat_send_status', { idempotency_key: 'projection-key' }));
+  assert.equal(status.state, 'inflight'); assert.equal(status.wechat.pending, true);
+  assert.equal(h.gateway.store.send('projection-key').state, 'inflight', 'known acceptance awaiting projection is not an unknown send');
   const projection = await h.native.emit({ body: params.message }, { origin: 'local_send', direction: 'outgoing' });
   h.native.sends[0].localMessageId = projection.data.messageId;
   await h.ack(projection);
@@ -457,6 +638,23 @@ test('failed native sends are explicit failures, not accepted delivery', async t
     message: 'native rejection', idempotency_key: 'failed-key' }), 'native_send_failed', 1500);
   assert.equal(h.gateway.store.send('failed-key').state, 'failed');
   assert.equal(h.native.state.postRequests.length, 1);
+  const status = ok(await h.request('get_wechat_send_status', { idempotency_key: 'failed-key' }));
+  assert.equal(status.state, 'failed'); assert.equal(status.message_id, null);
+});
+
+test('send status reads prepared records successfully and records failed upstream reads as needs_review', async t => {
+  const h = await fixture(t); await h.ready();
+  h.gateway.store.beginSend('fixture-status-record', { threadId: 'wxid_friend', text: 'fixture status record' });
+  const prepared = ok(await h.request('get_wechat_send_status', { idempotency_key: 'fixture-status-record' }));
+  assert.equal(prepared.state, 'prepared'); assert.equal(prepared.message_id, null);
+  assert.equal(h.native.state.keyLookups.length, 0, 'a definitely-unsent record needs no upstream reconciliation');
+  h.gateway.store.updateSend('fixture-status-record', { state: 'inflight' });
+  const unknown = ok(await h.request('get_wechat_send_status', { idempotency_key: 'fixture-status-record' }));
+  assert.equal(unknown.state, 'needs_review'); assert.equal(unknown.message_id, null);
+  const { friend } = await h.mappings();
+  failed(await h.request('send_private_msg', { user_id: friend.user_id, message: 'fixture status record',
+    idempotency_key: 'fixture-status-record' }), 'send_outcome_unknown', 1504);
+  assert.equal(h.native.state.postRequests.length, 0);
 });
 
 test('HTTP 410 SSE cursor gap halts intake and fails closed instead of resetting the cursor', async t => {
@@ -560,7 +758,7 @@ test('upstream key conflicts remain terminal across send, status and restart', a
   const params = { user_id: friend.user_id, message: 'my different message', idempotency_key: 'foreign-key' };
   failed(await h.request('send_private_msg', params), 'idempotency_conflict', 1400);
   failed(await h.request('send_private_msg', params), 'idempotency_conflict', 1400);
-  failed(await h.request('get_wechat_send_status', { idempotency_key: 'foreign-key' }), 'idempotency_conflict', 1400);
+  assert.equal(ok(await h.request('get_wechat_send_status', { idempotency_key: 'foreign-key' })).state, 'conflict');
   await h.restart(); await h.ready();
   failed(await h.request('send_private_msg', params), 'idempotency_conflict', 1400);
   assert.equal(h.native.sends.length, 1);

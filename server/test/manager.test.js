@@ -181,6 +181,9 @@ test('native exact login body, generation fencing, expiry, cancellation and expl
   const refreshed = await h.call('/api/login/refresh', { method: 'POST', data: { requestId: 'synthetic-replacement-0001', attemptId: id, generation: 2 } });
   assert.equal(refreshed.status, 200, JSON.stringify(refreshed.value)); assert.notEqual(refreshed.value.attempt.id, id);
   const nextId = refreshed.value.attempt.id;
+  const loginPosts = fake.calls.filter(call => call.method === 'POST' && call.path.endsWith('/login-attempts'));
+  assert.equal(loginPosts.length, 2);
+  assert.equal(new Set(loginPosts.map(call => call.key)).size, 2, 'every new login attempt owns a fresh Idempotency-Key');
   fake.update(nextId, 'awaiting_scan', { qrGeneration: 1, qrAvailable: true, expiresAt: Math.floor(Date.now() / 1000) - 1 });
   snapshot = (await h.call('/api/login')).value; assert.equal(snapshot.attempt.qrAvailable, false);
   assert.equal((await h.call(`/api/login/qr?attemptId=${nextId}&generation=1`)).status, 409);
@@ -191,6 +194,22 @@ test('native exact login body, generation fencing, expiry, cancellation and expl
   assert.equal((await h.call('/api/account/logout-local', { method: 'POST', data: { confirm: false } })).status, 400);
   assert.equal((await h.call('/api/account/logout-local', { method: 'POST', data: { confirm: true } })).value.serverRevocation, 'not_requested');
   assert.equal(h.runtime.closes, 1);
+});
+
+test('every new login attempt uses a fresh key while same-attempt retries stay idempotent', async t => {
+  const fake = await startManagerFakeNative(); t.after(() => fake.close());
+  const h = await harness(t); await h.bootstrap(); await h.configure(fake);
+  const first = { requestId: 'fixture-new-login-attempt-0001', strategy: 'qr' };
+  const second = { requestId: 'fixture-new-login-attempt-0002', strategy: 'qr' };
+  const started = await h.call('/api/login/start', { method: 'POST', data: first });
+  fake.update(started.value.attempt.id, 'expired');
+  await h.call('/api/login');
+  const replacement = await h.call('/api/login/start', { method: 'POST', data: second });
+  assert.equal(replacement.status, 200);
+  assert.notEqual(replacement.value.attempt.id, started.value.attempt.id);
+  await h.call('/api/login/start', { method: 'POST', data: second });
+  const posts = fake.calls.filter(call => call.method === 'POST' && call.path.endsWith('/login-attempts'));
+  assert.deepEqual(posts.map(call => call.key), [first.requestId, second.requestId]);
 });
 
 test('unknown login acceptance survives restart; no GET or startup mutation retries; explicit same-key recovery', async t => {
@@ -207,6 +226,8 @@ test('unknown login acceptance survives restart; no GET or startup mutation retr
   fake.state.dropLogin = false;
   assert.equal((await h.call('/api/login/start', { method: 'POST', data: input })).value.intent.unknownAcceptance, false);
   assert.equal(fake.operations.size, 1); assert.equal(count(), 2);
+  const recoveryPosts = fake.calls.filter(call => call.method === 'POST' && call.path.endsWith('/login-attempts'));
+  assert.equal(recoveryPosts[0].key, recoveryPosts[1].key, 'recovery of the same attempt retains its original key');
 });
 
 test('native forbidden, malformed PNG, success without online confirmation, and stable create reconciliation', async t => {
