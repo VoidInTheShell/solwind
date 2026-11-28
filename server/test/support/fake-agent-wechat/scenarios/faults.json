@@ -1,0 +1,19 @@
+{
+  "name": "faults",
+  "seed": {
+    "messages": [{ "id": "fixture-fault-message", "type": 3, "body": null }],
+    "media": [{ "id": "fixture-fault-asset", "messageId": "fixture-fault-message", "kind": "image", "variant": "original" }]
+  },
+  "faults": [
+    { "method": "POST", "path": "/messages/*/media-transfers", "status": 503, "code": "media_queue_full" },
+    { "method": "GET", "path": "/media/*/content", "status": 410, "code": "media_cancelled" },
+    { "method": "GET", "path": "/media/*/content", "status": 409, "code": "media_not_available" },
+    { "method": "POST", "path": "/sends", "sendState": "needs_review" }
+  ],
+  "timeline": [
+    { "atMs": 10, "action": "emit", "kind": "fixture.before-gap", "data": {} },
+    { "atMs": 100, "action": "expireCursor" },
+    { "atMs": 150, "action": "emit", "kind": "fixture.after-gap", "data": {} },
+    { "atMs": 250, "action": "disconnectSse" }
+  ]
+}

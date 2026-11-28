@@ -1,0 +1,25 @@
+{
+  "name": "basic-private-and-group",
+  "seed": {
+    "contacts": [
+      { "id": "wxid_fixture_self", "nickname": "Fixture self" },
+      { "id": "wxid_fixture_peer", "nickname": "Fixture peer" },
+      { "id": "wxid_fixture_unknown", "nickname": "Fixture unknown", "relation": "unknown" },
+      { "id": "wxid_fixture_business", "nickname": "Fixture business", "relation": "non_contact", "classification": { "category": "business", "namespace": "wechat", "businessType": 0, "businessKind": "official_account", "openIm": null } }
+    ],
+    "groups": [{ "id": "10000000001@chatroom", "announcement": "Fixture announcement" }],
+    "members": {
+      "10000000001@chatroom": [
+        { "id": "wxid_fixture_self", "nickname": "Fixture self", "roomDisplayName": "Fixture owner" },
+        { "id": "wxid_fixture_peer", "nickname": "Fixture peer", "roomDisplayName": "" }
+      ]
+    },
+    "messages": [{ "id": "fixture-private", "body": "Fixture private text" }],
+    "contactRequests": [{ "id": "fixture-request", "peerId": "wxid_fixture_new", "displayName": "Fixture new peer", "direction": "incoming", "message": "Fixture request", "updatedAt": 1800000000, "version": "fixture-request-1", "isContact": false, "actionable": true, "attention": true, "state": "request_received", "history": [] }]
+  },
+  "timeline": [
+    { "atMs": 50, "action": "emit", "kind": "message.committed", "data": { "messageId": "fixture-private", "threadId": "wxid_fixture_peer", "origin": "live", "direction": "incoming" } },
+    { "atMs": 100, "action": "commit", "message": { "id": "fixture-group", "threadId": "10000000001@chatroom", "body": "@Fixture self fixture group text", "mentions": { "state": "known", "userIds": ["wxid_fixture_self"], "self": true, "all": false, "source": "msgsource.atuserlist" } } },
+    { "atMs": 150, "action": "commit", "message": { "id": "fixture-quote", "threadId": "10000000001@chatroom", "type": 49, "appMessageType": 57, "body": "Fixture quote reply", "quote": { "serverId": "18446744073709551001", "type": 1, "state": "embedded", "senderId": "wxid_fixture_peer", "direction": "incoming", "appMessageType": null, "embeddedText": "Fixture group text", "embeddedImage": false } } }
+  ]
+}

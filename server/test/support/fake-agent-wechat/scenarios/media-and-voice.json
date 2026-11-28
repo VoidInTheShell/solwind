@@ -1,0 +1,25 @@
+{
+  "name": "media-and-voice",
+  "seed": {
+    "contacts": [{ "id": "wxid_fixture_peer", "nickname": "Fixture peer" }],
+    "messages": [
+      { "id": "fixture-image", "type": 3, "body": null },
+      { "id": "fixture-file", "type": 49, "appMessageType": 6, "body": "Fixture file" },
+      { "id": "fixture-video", "type": 43, "body": null }
+    ],
+    "media": [
+      { "id": "fixture-image-asset", "messageId": "fixture-image", "kind": "image", "variant": "original", "contentType": "image/png" },
+      { "id": "fixture-file-asset", "messageId": "fixture-file", "kind": "file", "variant": "original", "filename": "fixture.txt", "bytes": "Fixture file bytes" },
+      { "id": "fixture-video-asset", "messageId": "fixture-video", "kind": "video", "variant": "normal", "contentType": "video/mp4", "bytes": "AAAAHGZ0eXBpc29tAAACAGlzb21pc28y", "encoding": "base64" },
+      { "id": "fixture-voice-wav", "messageId": "fixture-voice", "kind": "voice", "variant": "normal" },
+      { "id": "fixture-voice-encoded", "messageId": "fixture-voice", "kind": "voice", "variant": "encoded" }
+    ]
+  },
+  "timeline": [
+    { "atMs": 10, "action": "emit", "kind": "message.committed", "data": { "messageId": "fixture-image", "threadId": "wxid_fixture_peer", "origin": "live", "direction": "incoming" } },
+    { "atMs": 20, "action": "emit", "kind": "message.committed", "data": { "messageId": "fixture-file", "threadId": "wxid_fixture_peer", "origin": "live", "direction": "incoming" } },
+    { "atMs": 30, "action": "emit", "kind": "message.committed", "data": { "messageId": "fixture-video", "threadId": "wxid_fixture_peer", "origin": "live", "direction": "incoming" } },
+    { "atMs": 100, "action": "commit", "message": { "id": "fixture-voice", "type": 34, "body": null } },
+    { "atMs": 150, "action": "update", "id": "fixture-voice", "patch": { "body": "Fixture voice transcription" } }
+  ]
+}
