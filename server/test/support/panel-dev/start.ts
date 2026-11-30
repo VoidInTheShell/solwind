@@ -26,7 +26,7 @@ import type { NativePort } from '../../../src/contract/native.ts';
 import type { Account, ClientState, Daemon, Message, Metrics, Session } from '../../../src/contract/panel-api.ts';
 import type { OneBotEvent } from '../../../src/contract/onebot.ts';
 import type { SendIntentRow } from '../../../src/contract/store.ts';
-import { toSendDtos } from '../../../src/panel/dto-mapper.ts';
+import { toSendDtos, toEndpointDto } from '../../../src/panel/dto-mapper.ts';
 
 const port = Number(process.env.SOLWIND_PANEL_PORT ?? 5181);
 let delayMs = Number(process.env.SOLWIND_PANEL_DELAY_MS ?? 0);
@@ -146,6 +146,7 @@ intent('k-queued', 0, 'queued', 3);
 intent('k-inflight', 0, 'inflight', 2, { native_job_id: 'job_fixture_2' });
 intent('k-review', 0, 'needs_review', 30, { action: 'send_private_msg', thread_id: 'wxid_fixture_peer01', failure_detail: '提交超时，结果未知' });
 const reviews = new Map<string, 'sent' | 'not_sent'>();
+let lastDebugKey: string | undefined, endpointState = 'connected', dropped = 0;
 const intentRows = () => intents.map((r) => { const v = reviews.get(r.caller_key); return v ? { ...r, failure_detail: `Manual review: ${v}${r.failure_detail ? '; ' + r.failure_detail : ''}` } : r; });
 const threadNames = new Map([['1000000001@chatroom', '示例群 1'], ['wxid_fixture_peer01', '示例好友 A']]);
 const needsReviewSends = () => toSendDtos(intentRows().filter((r) => !reviews.has(r.caller_key)), threadNames).filter((s) => s.state === 'needs_review');
@@ -221,7 +222,13 @@ const metrics = (): Metrics => ({ inbound24h: 12, forwarded24h: 9, filtered24h: 
 const panel = await startPanel({
   dataDir: dir, config, native, host: '127.0.0.1', port: 0, publicOrigin: `http://127.0.0.1:${port}`, bootstrapToken, recorder,
   webRoot: fileURLToPath(new URL('../../../../web/dist/', import.meta.url)),
-  dispatcher: { invoke: async (req) => { await native.account(); return { status: 'ok', retcode: 0, data: { action: req.action, fixture: true }, message: '', wording: '', echo: null }; } },
+  dispatcher: { invoke: async (req) => {
+    await native.account();
+    // Debug sends become an inflight fixture intent; `send-accept` settles the latest one.
+    const key = (req.params as { idempotency_key?: unknown } | undefined)?.idempotency_key;
+    if (typeof key === 'string') { intent(key, 0, 'inflight', 0); lastDebugKey = key; }
+    return { status: 'ok', retcode: 0, data: { action: req.action, fixture: true }, message: '', wording: '', echo: null };
+  } },
   store: {
     message: (_account: string, id: string) => ({ account_id: 'fixture', native: id, num: numOf(id), thread_id: '', server_id: null, first_seen: now(), expires_at: '' }),
     peer: (kind, id) => ({ kind, native: id, num: 1000000000 + [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 1000000000, 7), first_seen: now() }),
@@ -256,8 +263,14 @@ const panel = await startPanel({
     for (const p of parts) p.state = 'cancelled';
   },
   messageSenders: (nums) => new Map(nums.flatMap((n) => (senders.has(n) ? [[n, senders.get(n)!] as const] : []))),
-  endpointRuntime: (id) => ({ state: config.getEndpoint(id)?.['endpoints[].enabled'] ? 'connected' : 'disabled', clients: 1, outbox: { pending: 0, bytes: 0 } }),
+  endpointRuntime: (id) => ({ state: config.getEndpoint(id)?.['endpoints[].enabled'] ? endpointState : 'disabled', clients: endpointState === 'connected' ? 1 : 0, outbox: { pending: endpointState === 'connected' ? 0 : 7, bytes: 0 } }),
 });
+config.setObservables(() => ({ 'endpoints[].outbox.dropped': Object.fromEntries(config.getEndpoints().map((ep) => [ep['endpoints[].id'], dropped])) }));
+function setEndpointState(next: string) {
+  endpointState = next;
+  for (const ep of config.getEndpoints()) panel.streams.state({ event: 'endpoint', data: toEndpointDto(ep, { state: ep['endpoints[].enabled'] ? next : 'disabled', clients: next === 'connected' ? 1 : 0, outbox: { pending: next === 'connected' ? 0 : 7, bytes: 0 } }) });
+  console.log(`endpoint state: ${next}`);
+}
 
 // Front proxy on the public port: the panel itself listens on an ephemeral port behind it.
 const proxy = createServer((req, res) => {
@@ -294,6 +307,7 @@ function loginStep(next: string, result: Record<string, unknown> = op.result) {
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
   login-starting | scan | approve | login-ok | synced | expire | login-fail | slow-qr
+  ep-connected | ep-listening | ep-reconnecting | ep-auth-failed | ep-error | dropped | send-accept
   trend-empty | cursor-expired | review | message | message-a | message-busy | outbound | delivered | recall | log-off | sync-fail | members | log | activity
   delay <ms> (API latency, 0 = off) | help`;
 const scenarios: Record<string, () => void> = {
@@ -332,6 +346,16 @@ const scenarios: Record<string, () => void> = {
   'sync-fail': () => { syncFails = !syncFails; console.log(`next group sync fails: ${syncFails}`); },
   log: () => panel.streams.log({ at: now(), level: 'warn', source: 'manager', text: 'fixture: manual log line' }),
   activity: () => panel.streams.activity({ at: now(), kind: 'action', endpoint: 'fixture', label: 'get_status', summary: 'fixture 调用 get_status', ok: true, ms: 3, payload: { params: {}, response: { status: 'ok', retcode: 0 } } }),
+  'ep-connected': () => setEndpointState('connected'),
+  'ep-listening': () => setEndpointState('listening'),
+  'ep-reconnecting': () => setEndpointState('reconnecting'),
+  'ep-auth-failed': () => setEndpointState('auth_failed'),
+  'ep-error': () => setEndpointState('error'),
+  dropped: () => { dropped += 120; publish(); console.log(`outbox dropped (every endpoint): ${dropped}`); },
+  'send-accept': () => {
+    const row = intents.find((r) => r.caller_key === lastDebugKey); if (!row) return void console.log('no debug send yet');
+    row.state = 'accepted'; void panel.sendEvent().then(() => console.log(`${lastDebugKey} accepted (send-status pushed)`));
+  },
   help: () => console.log(HELP),
 };
 

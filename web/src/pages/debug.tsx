@@ -40,7 +40,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dot, LiveStatus, LiveToggle, LevelBadge, LoadError, Loading, Mono, PageHeader, Reconnecting, fmtBytes, fmtTime } from "@/components/common";
 import { api, errorText, useQuery } from "@/lib/api";
 import { openStream, type StreamStatus } from "@/lib/sse";
-import { useEndpoints } from "@/lib/session";
+import { onSendStatus, useEndpoints } from "@/lib/session";
 import type { Chat, ConfigSnapshot, Endpoint, Page } from "@/lib/types";
 import {
   SUPPORT_LABEL,
@@ -358,17 +358,32 @@ function FileSource({ value, onChange }: { value: string; onChange: (v: string) 
   );
 }
 
-const SEND_STAGE_LABEL: Record<string, string> = { queued: "排队中", submitting: "提交中", accepted: "微信已接收", failed: "微信拒绝", needs_review: "结果未知", cancelled: "已取消" };
+const SEND_STAGE_LABEL: Record<string, string> = { queued: "排队中", submitting: "提交中", prepared: "已准备", inflight: "上游处理中", accepted: "微信已接收", failed: "微信拒绝", needs_review: "结果未知", cancelled: "已取消" };
 
-function SendTracker({ stages }: { stages: NonNullable<InvokeResult["sendStages"]> }) {
-  const [step, setStep] = React.useState(0);
+const SEND_SETTLED = new Set(["accepted", "failed", "cancelled", "conflict", "needs_review"]);
+/** 缺省的幂等键：调试目录约定为 debug-<uuid>，跟踪发送状态靠它。 */
+const debugKey = () => `debug-${crypto.randomUUID()}`;
+
+/** 调用返回时已有的阶段 + 之后状态流推来的 send-status（上游 send.updated / job.updated）。 */
+function SendTracker({ stages: initial, sendKey }: { stages: NonNullable<InvokeResult["sendStages"]>; sendKey: string }) {
+  const [stages, setStages] = React.useState(initial);
   React.useEffect(() => {
-    setStep(0);
-    const timers = stages.map((s, i) => setTimeout(() => setStep(i), s.at));
-    return () => timers.forEach(clearTimeout);
-  }, [stages]);
+    setStages(initial);
+    const started = Date.now() - (initial.at(-1)?.at ?? 0);
+    return onSendStatus((s) => {
+      if (s.idempotency_key !== sendKey) return;
+      const values = s.parts.map((p) => p.progress).filter((p): p is number => typeof p === "number");
+      const progress = values.length ? values.reduce((a, b) => a + b, 0) / values.length : undefined;
+      setStages((xs) => {
+        const at = Date.now() - started;
+        const next = { state: s.state, at, ...(progress !== undefined ? { progress } : {}) };
+        return xs.at(-1)?.state === s.state ? [...xs.slice(0, -1), next] : [...xs, next];
+      });
+    });
+  }, [initial, sendKey]);
+  const step = stages.length - 1;
   const cur = stages[step];
-  const done = step === stages.length - 1;
+  const done = SEND_SETTLED.has(cur.state);
   return (
     <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
       <div className="flex items-center gap-2 text-sm">
@@ -378,7 +393,7 @@ function SendTracker({ stages }: { stages: NonNullable<InvokeResult["sendStages"
       </div>
       <ol className="flex flex-wrap items-center gap-1 text-xs">
         {stages.map((s, i) => (
-          <li key={s.state} className="flex items-center gap-1">
+          <li key={`${i}-${s.state}`} className="flex items-center gap-1">
             <span className={cn("rounded px-1.5 py-0.5 font-mono", i <= step ? "bg-primary/12 text-primary" : "bg-muted text-muted-foreground")}>{s.state}</span>
             {i < stages.length - 1 && <ChevronRight className="size-3 text-muted-foreground" />}
           </li>
@@ -403,7 +418,7 @@ function ActionTester({ preset, actions }: { preset?: { name: string; nonce: num
   const [raw, setRaw] = React.useState("{}");
   const [running, setRunning] = React.useState(false);
   const [confirming, setConfirming] = React.useState(false);
-  const [result, setResult] = React.useState<InvokeResult | { error: string } | null>(null);
+  const [result, setResult] = React.useState<(InvokeResult & { sendKey?: unknown }) | { error: string } | null>(null);
   const [history, setHistory] = React.useState<HistoryRec[]>(loadHistory);
   const [showHistory, setShowHistory] = React.useState(false);
 
@@ -428,6 +443,7 @@ function ActionTester({ preset, actions }: { preset?: { name: string; nonce: num
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("params 必须是对象");
         params = parsed;
       } else params = buildParams(doc, fields);
+      if (doc.tracksSend && doc.params.some((p) => p.name === "idempotency_key") && !params.idempotency_key) params = { ...params, idempotency_key: debugKey() };
     } catch (e) {
       setResult({ error: e instanceof Error ? (e.message.startsWith("Unexpected") ? "params JSON 无效" : e.message) : String(e) });
       return;
@@ -439,7 +455,7 @@ function ActionTester({ preset, actions }: { preset?: { name: string; nonce: num
       .post<InvokeResult>("/api/debug/invoke", { action: doc.name, params, ...(identity === "panel" ? {} : { as_endpoint: identity }) })
       .then(
         (r) => {
-          setResult(r);
+          setResult({ ...r, sendKey: params.idempotency_key });
           const rec: HistoryRec = { at: Date.now(), identity, action: doc.name, params, ok: r.response.status === "ok", ms: r.ms };
           const next = [rec, ...history].slice(0, 50);
           setHistory(next);
@@ -619,7 +635,7 @@ function ActionTester({ preset, actions }: { preset?: { name: string; nonce: num
         {result && "error" in result && <div className="rounded-md border border-error/30 bg-error/8 px-3 py-2 text-sm text-error">{result.error}</div>}
         {result && !("error" in result) && (
           <div className="flex flex-col gap-4">
-            {result.sendStages && <SendTracker stages={result.sendStages} />}
+            {result.sendStages && <SendTracker stages={result.sendStages} sendKey={String(result.sendKey)} />}
             <Json value={result.response} />
             <div>
               <div className="mb-1.5 text-xs font-medium text-muted-foreground">上游调用（agent-wechat）· {result.upstream.length} 次</div>
@@ -793,7 +809,7 @@ function MessageComposer() {
   const [target, setTarget] = React.useState("");
   const [segs, setSegs] = React.useState<Seg[]>([{ id: segSeq++, k: "text", text: "" }]);
   const [sending, setSending] = React.useState(false);
-  const [result, setResult] = React.useState<InvokeResult | null>(null);
+  const [result, setResult] = React.useState<(InvokeResult & { sendKey: string }) | null>(null);
   const [showJson, setShowJson] = React.useState(false);
 
   const list = kind === "group" ? GROUPS : FRIENDS;
@@ -813,11 +829,12 @@ function MessageComposer() {
   const send = () => {
     setSending(true);
     setResult(null);
+    const sendKey = debugKey();
     api
-      .post<InvokeResult>("/api/debug/invoke", { action: kind === "group" ? "send_group_msg" : "send_private_msg", params: payload })
+      .post<InvokeResult>("/api/debug/invoke", { action: kind === "group" ? "send_group_msg" : "send_private_msg", params: { ...payload, idempotency_key: sendKey } })
       .then(
         (r) => {
-          setResult(r);
+          setResult({ ...r, sendKey });
           if (r.response.status === "ok") toast.success(`已提交 ${groups.length} 条微信发送`);
           else toast.error("发送失败", { description: `retcode ${String(r.response.retcode)}${"wording" in r.response && r.response.wording ? ` · ${String(r.response.wording)}` : ""}` });
         },
@@ -931,7 +948,7 @@ function MessageComposer() {
             <span className="font-mono text-xs text-muted-foreground">{kind === "group" ? "send_group_msg" : "send_private_msg"}</span>
           </div>
           {showJson && <Json value={payload} />}
-          {result?.sendStages && <SendTracker stages={result.sendStages} />}
+          {result?.sendStages && <SendTracker stages={result.sendStages} sendKey={result.sendKey} />}
           {result && <Json value={result.response} />}
         </div>
       </Panel>

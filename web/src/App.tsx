@@ -31,6 +31,7 @@ import type { ClientState, Endpoint } from "@/lib/types";
 import { LoginPage } from "@/pages/login";
 import { OnboardingPage } from "@/pages/onboarding";
 import { useOnboarding } from "@/lib/onboarding";
+import { pref } from "@/lib/preferences";
 import { OverviewPage } from "@/pages/overview";
 import { MessagesPage } from "@/pages/messages";
 import { SendsPage } from "@/pages/sends";
@@ -99,7 +100,11 @@ const NAV: { group: string; items: NavItem[] }[] = [
 const ROUTES = NAV.flatMap((g) => g.items.map((i) => i.route));
 const readRoute = (): Route => {
   const h = location.hash.replace(/^#\/?/, "").split("?")[0] as Route;
-  return ROUTES.includes(h) ? h : "overview";
+  if (ROUTES.includes(h)) return h;
+  // 界面偏好的默认页（偏好的取值沿用设计里的页名）
+  const start = pref("preferences.layout.defaultRoute", "overview");
+  const mapped = ({ wechat: "client", settings: "system" } as Record<string, Route>)[start] ?? (start as Route);
+  return ROUTES.includes(mapped) ? mapped : "overview";
 };
 
 export function navigate(route: Route, query?: string) {

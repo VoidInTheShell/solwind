@@ -5,6 +5,7 @@
 //   数据与日志 = 存在哪、留多久；界面偏好 = 只存在浏览器。
 // 每个端点自己的设置（连接、鉴权、心跳、队列、过滤、权限、限速）在端点编辑器里，结构见 ENDPOINT_SECTIONS。
 import { CONFIG, type ConfigItem } from "@/lib/config-schema";
+import { WIRED_PREFERENCES } from "@/lib/preferences";
 
 export interface SettingsSection {
   id: string;
@@ -111,10 +112,11 @@ export const SETTINGS_TREE: SettingsCategory[] = [
     icon: "palette",
     description: "只保存在当前浏览器，不影响 solwind 本身。",
     sections: [
-      { id: "appearance", label: "外观", keys: CONFIG.filter((c) => c.key.startsWith("preferences.appearance.")).map((c) => c.key) },
-      { id: "layout", label: "布局与刷新", keys: ["preferences.layout.overviewWidgets", "preferences.layout.navItems", "preferences.layout.defaultRoute", "preferences.pollIntervalSeconds"] },
+      // 只列出已经生效的偏好（WIRED_PREFERENCES）；其余偏好键尚未实现，不显示。
+      { id: "appearance", label: "外观", keys: ["preferences.appearance.mode", "preferences.appearance.timeFormat"] },
+      { id: "layout", label: "布局与刷新", keys: ["preferences.layout.defaultRoute"] },
       { id: "logs-view", label: "运行日志视图", keys: ["preferences.logs.levels", "preferences.logs.autoScrollWrap"] },
-      { id: "messages-view", label: "消息视图", keys: CONFIG.filter((c) => c.key.startsWith("preferences.messageLog.")).map((c) => c.key) },
+      { id: "messages-view", label: "消息视图", keys: ["preferences.messageLog.autoRefresh"] },
     ],
   },
 ];
@@ -186,5 +188,5 @@ export function uncoveredKeys(): string[] {
   const used = new Set<string>();
   SETTINGS_TREE.forEach((c) => c.sections.forEach((s) => s.keys.forEach((k) => used.add(k))));
   ENDPOINT_SECTIONS.forEach((s) => s.keys.forEach((k) => used.add(endpointItem(k)?.key ?? k)));
-  return CONFIG.map((c) => c.key).filter((k) => !used.has(k));
+  return CONFIG.map((c) => c.key).filter((k) => !used.has(k) && !(k.startsWith("preferences.") && !WIRED_PREFERENCES.includes(k)));
 }

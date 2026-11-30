@@ -5,7 +5,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { api, errorText } from "@/lib/api";
 import { openStream, type StreamStatus } from "@/lib/sse";
-import type { Account, ClientState, Daemon, Endpoint, LoginAttempt, Message, Metrics, Overview, Send, Session, SignOutReason } from "@/lib/types";
+import type { Account, ClientState, Daemon, Endpoint, LoginAttempt, Message, Metrics, Overview, Send, SendStatusResult, Session, SignOutReason } from "@/lib/types";
 
 export type { LoginStep, Session, SignOutReason, Daemon } from "@/lib/types";
 
@@ -79,6 +79,12 @@ export function onStreamMessage(fn: (m: Message) => void) {
   messageSubs.add(fn);
   return () => void messageSubs.delete(fn);
 }
+// —— 发送状态推送（状态流的 send-status 事件，调试页的发送跟踪用） ——
+const sendStatusSubs = new Set<(s: SendStatusResult) => void>();
+export function onSendStatus(fn: (s: SendStatusResult) => void) {
+  sendStatusSubs.add(fn);
+  return () => void sendStatusSubs.delete(fn);
+}
 export function onStreamReady(fn: () => void) {
   readySubs.add(fn);
   return () => void readySubs.delete(fn);
@@ -98,6 +104,7 @@ export function startLive() {
         readySubs.forEach((f) => f());
       },
       message: (d) => messageSubs.forEach((f) => f(d as Message)),
+      "send-status": (d) => sendStatusSubs.forEach((f) => f(d as SendStatusResult)),
       session: (d) => {
         if ((d as Session | null)?.kind === "online") autoTried = false;
         patchClient((c) => ({ ...c, session: d as Session | null }));

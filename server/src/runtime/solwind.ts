@@ -26,6 +26,7 @@ import { atomicPrivate, readPrivate, privateDir } from './private-files.ts';
 import { MediaService } from '../media/service.ts';
 import { projectMessage, projectMedia } from '../panel/messages.ts';
 import { safeAvatar } from '../panel/avatar.ts';
+import { EndpointObserver, sanitize, oneBotLabel } from '../panel/runtime-observer.ts';
 
 export interface RuntimeOptions {
   dataDir?: string;
@@ -53,8 +54,8 @@ function panelEndpoint(): EndpointConfig {
 export async function startSolwind(options: RuntimeOptions = {}) {
   const root = privateDir(resolve(options.dataDir ?? process.env.SOLWIND_DATA_DIR ?? './data'));
   const streams = new PanelStreams();
-  const log = (text: string, level: LogLine['level'] = 'info') => {
-    const line: LogLine = { at: new Date().toISOString(), source: 'pipeline', level, text };
+  const log = (text: string, level: LogLine['level'] = 'info', source: LogLine['source'] = 'pipeline') => {
+    const line: LogLine = { at: new Date().toISOString(), source, level, text };
     if (streams.log(line)) options.log?.(line);
   };
   const messageRing = new Map<string,Message>();
@@ -104,8 +105,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
   const launchManaged = async () => {
     const listen = new URL('http://' + effective.upstream.managed.listen);
     supervisor = await (options.startNative ?? startBundledNative)({ dataRoot: root, nativeDataDir: effective.upstream.managed.dataDir,
-      binary: effective.upstream.managed.executable, port: Number(listen.port), log: code => log(code),
-      onFatal: () => { available = false; log('daemon_unavailable', 'error'); } });
+      binary: effective.upstream.managed.executable, port: Number(listen.port), log: code => log(code, 'info', 'native'),
+      onFatal: () => { available = false; log('daemon_unavailable', 'error', 'native'); } });
   };
   try {
     if (effective.upstream.mode === 'managed') await launchManaged();
@@ -144,12 +145,15 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       if (!effective.gateway.autoStart && identity.kind === 'endpoint' && DEBUG_ACTIONS.some(action => action.name === request.action && !action.readOnly)) return { status: 'failed', retcode: 1503, data: null, message: 'Gateway is paused for maintenance.', wording: 'gateway_paused', ...('echo' in request ? { echo: request.echo } : {}) };
       const start = Date.now();
       const result = await actions.invoke(request, identity);
-      log('action_call_' + result.retcode);
-      const actionName = DEBUG_ACTIONS.some(action => action.name === request.action) ? request.action : 'unsupported_action';
+      // Panel identity is the debug page, which logs the call itself (source panel-debug).
+      if (identity.kind === 'endpoint') log(`${identity.endpointId} action ${request.action}: retcode ${result.retcode}`, result.retcode === 0 ? 'info' : 'warn', 'endpoint');
+      const actionName = DEBUG_ACTIONS.some(action => action.name === request.action || action.aliases.includes(request.action)) ? request.action : 'unsupported_action';
       if (identity.kind === 'endpoint') store.appendEndpointLog({ endpoint_id: identity.endpointId, at: new Date().toISOString(), kind: 'action', name: actionName, summary: String(result.retcode), result: result.retcode === 0 ? 'ok' : 'failed', detail: null, ms: Date.now() - start, cursor: null, send_key: null });
       streams.activity({ kind: 'action', at: new Date().toISOString(), label: actionName,
         summary: String(result.retcode), endpoint: identity.kind === 'endpoint' ? identity.endpointId : undefined,
-        ok: result.retcode === 0, ms: Date.now() - start, payload: null });
+        ok: result.retcode === 0, ms: Date.now() - start,
+        payload: streams.debugSubscribers ? { params: sanitize(request.params ?? {}, effective.messageLog.includeBody), status: result.status, retcode: result.retcode, wording: result.wording,
+          data: sanitize(result.data, effective.messageLog.includeBody) } : null });
       return result;
     } };
     let disconnectedAt = new Date().toISOString();
@@ -187,7 +191,10 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     let daemonSettled = !supervisor;
     const daemonStarted = supervisor ? supervisor.ready.then(() => true, () => { log('daemon_unavailable', 'error'); return false; }) : Promise.resolve(true);
     if (!supervisor) await refreshIdentity().catch(() => { log('daemon_unavailable', 'warn'); });
-    const metrics = (): Metrics => store.runtimeMetrics(intake?.snapshot().cursor);
+    const metrics = (): Metrics => {
+      const m = store.runtimeMetrics(intake?.snapshot().cursor);
+      return { ...m, storage: { ...m.storage, dbMB: Math.round(m.storage.dbMB * 10) / 10 } };
+    };
     observables = () => ({ 'upstream.managed.process': supervisor?.inspect(), 'upstream.account.state': available ? nativeAccount?.connection : 'unknown',
       'upstream.sse.state': intake?.snapshot().stream, 'upstream.cursorExpired': intake?.state === 'cursor_expired',
       'endpoints[].outbox': Object.fromEntries(effective.endpoints.map(ep => [ep.id, store.outboxUsage(ep.id).pending])),
@@ -203,8 +210,9 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         state: !daemonAvailable ? 'unknown' : !nativeAccount?.authenticated ? 'signed_out' : ['online', 'connected'].includes(nativeAccount.connection) ? 'online' : nativeAccount.connection === 'reconnecting' ? 'connecting' : 'offline',
         loginState: null, daemon: { version: nativeStatus?.version.version ?? '', serverId: nativeStatus?.serverId ?? '', url, mode: upstream.mode,
           ...(supervisor ? { pid: supervisor.inspect().pid ?? undefined, startedAt, restarts24h: restarts.filter(at => at > Date.now() - 86400000).length, dataDir: upstream.managed.dataDir } : {}) },
-        scopes: upstream.requiredScopes, since: store.loginSince() ?? '',
-        cursor: { current: snapshot?.cursor.current ?? '0', acked: snapshot?.cursor.acked ?? '0', newest: snapshot?.cursor.newest ?? '0', retainedFrom: '0' },
+        // agent-wechat does not report a token's scopes; empty = unknown (requiredScopes is what we need, not what we hold).
+        scopes: [], since: store.loginSince() ?? '',
+        cursor: { current: snapshot?.cursor.current ?? '0', acked: snapshot?.cursor.acked ?? '0', newest: snapshot?.cursor.newest ?? '0', retainedFrom: '' /* not reported by agent-wechat */ },
         stream: snapshot?.stream ?? { state: 'reconnecting', connectedAt: '', reconnects24h: 0, lastEventAt: '' },
         pipeline: daemonAvailable && effective.gateway.autoStart ? snapshot?.pipeline ?? 'paused' : 'paused' };
       const daemon: ClientState['daemon'] = restarting
@@ -225,6 +233,9 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       restarting = (async () => { available = false; await supervisor?.close(); restarts.push(Date.now()); await launchManaged(); await supervisor!.ready; await refreshIdentity(); })().finally(() => { restarting = undefined; });
       return restarting;
     };
+    const endpointsSeen = new EndpointObserver({ appendLog: row => store.appendEndpointLog(row), log: (text, level) => log(text, level, 'endpoint') });
+    const endpointProbe = (id: string) => ({ config: effective.endpoints.find(ep => ep.id === id), running: deliveries.has(id), inspect: deliveries.get(id)?.delivery.inspect() });
+    const endpointRuntime = (id: string) => ({ state: endpointsSeen.state(id, endpointProbe(id)), clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) });
     let deliveryUpdates = Promise.resolve();
     const updateDeliveries = (next: GatewayConfig): Promise<{ errors: import('../contract/panel-api.ts').ConfigSnapshot['applyErrors'] }> => {
       const update = deliveryUpdates.then(() => reconcileDeliveries(next));
@@ -261,10 +272,22 @@ export async function startSolwind(options: RuntimeOptions = {}) {
             selfId: binding.ownUsername ? store.peer('user', binding.ownUsername).num : 0,
             status: () => ({ online: isOnline(), good: available }),
             defaultMaxPayloadBytes: Math.ceil(uploadLimit * 1.4) + 65536,
+            log: code => {
+              if (!endpointsSeen.transport(ep.id, code) || !endpointsSeen.observe(ep.id, endpointProbe(ep.id))) return;
+              const flat = config.getEndpoint(ep.id);
+              if (flat) streams.state({ event: 'endpoint', data: toEndpointDto(flat, endpointRuntime(ep.id)) });
+            },
             onDelivery: (endpoint, cursor, outcome) => {
-              log('endpoint_delivery_' + outcome);
+              if (outcome !== 'accepted') log(`${endpoint} delivery ${outcome}`, 'warn', 'endpoint');
+              if (ep.type === 'httpPost') endpointsSeen.posted(endpoint, outcome);
               store.appendEndpointLog({ endpoint_id: endpoint, at: new Date().toISOString(), kind: 'event', name: 'delivery', summary: outcome, result: outcome === 'accepted' ? 'ok' : outcome === 'not_sent' ? 'pending' : outcome === 'unknown' ? 'unknown' : 'failed', detail: null, ms: null, cursor, send_key: null });
-              streams.activity({ kind: 'event', at: new Date().toISOString(), endpoint, cursor, label: 'delivery', summary: outcome, ok: outcome === 'accepted', payload: null });
+              if (streams.debugSubscribers) {
+                // The OneBot event this cursor produced for the endpoint (message events; notices have no lookup).
+                const native = store.deliveryMessages(endpoint, cursor)[0]?.message_native;
+                const event = native ? store.panelMessageEvent(binding.accountId, native, endpoint) as Record<string, unknown> | null : null;
+                streams.activity({ kind: 'event', at: new Date().toISOString(), endpoint, cursor, label: event ? oneBotLabel(event) : 'delivery', summary: outcome, ok: outcome === 'accepted',
+                  payload: { outcome, ...(event ? { event: sanitize(event, effective.messageLog.includeBody) } : {}) } });
+              }
               if (streams.stateSubscribers && outcome !== 'not_sent') {
                 try { for (const row of store.deliveryMessages(endpoint, cursor)) pushMessage(row.message_native); }
                 catch { log('message_push_failed', 'warn'); }
@@ -274,7 +297,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           deliveries.set(ep.id, { config: structuredClone(ep), delivery, selfId, payloadLimit: ep.maxPayloadBytes || Math.ceil(uploadLimit * 1.4) + 65536 });
         } catch (error) {
           const reason = error instanceof Error && 'code' in error ? String(error.code) : 'endpoint_listen_failed';
-          endpointErrors.set(ep.id, reason); log('endpoint_listen_failed', 'warn');
+          endpointErrors.set(ep.id, reason); log('endpoint_listen_failed', 'warn', 'endpoint');
         }
       }
       return { errors: [...endpointErrors].filter(([id]) => next.endpoints.some(ep => ep.id === id)).map(([id, reason]) => ({ key: 'endpoints[].port' as const, code: reason, wording: id + ': ' + reason })) };
@@ -328,9 +351,11 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           await refreshIdentity();
           void updateDeliveries(effective).catch(() => log('delivery_reconcile_failed', 'warn'));
           for await (const event of native.watch(after, signal, connected)) {
-            streams.activity({ kind: 'upstream', at: event.createdAt, label: event.kind, summary: '', cursor: event.cursor, payload: null });
+            if (streams.debugSubscribers) streams.activity({ kind: 'upstream', at: event.createdAt, label: event.kind, summary: '', cursor: event.cursor,
+              payload: { kind: event.kind, cursor: event.cursor, data: sanitize(event.data, effective.messageLog.includeBody) } });
             if (event.kind === 'account.updated' || event.kind === 'account.connection') await refreshIdentity();
             if (['operation.updated', 'account.updated', 'account.connection'].includes(event.kind)) void panel?.client.poke();
+            if (event.kind === 'send.updated' || event.kind === 'job.updated') void panel?.sendEvent().catch(() => {});
             yield event;
           }
         } catch (error) { if (!signal.aborted) available = false; throw error; }
@@ -353,8 +378,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           actions.record(row,response);
         }
       },
-      bootstrapToken: options.bootstrapToken, metrics, needsReview: async () => { const rows = store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items; return toSendDtos(rows,await sendThreadNames(native,rows)); },
-      endpointRuntime: id => ({ state: !effective.endpoints.find(ep => ep.id === id)?.enabled ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }),
+      bootstrapToken: options.bootstrapToken, metrics, log, needsReview: async () => { const rows = store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items; return toSendDtos(rows,await sendThreadNames(native,rows)); },
+      endpointRuntime,
       runtime: { state, restart, skipToLatest: async () => { await intake!.skipToLatest(); },
         refresh: refreshIdentity,
         syncing: () => nativeAccount?.authenticated === true && nativeAccount.contactSyncReady === false,
@@ -394,7 +419,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           streams.state({ event: 'session', data: current.session });
           for (const flat of config.getEndpoints()) {
             const id = flat['endpoints[].id'];
-            streams.state({ event: 'endpoint', data: toEndpointDto(flat, { state: !flat['endpoints[].enabled'] ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }) });
+            endpointsSeen.observe(id, endpointProbe(id));
+            streams.state({ event: 'endpoint', data: toEndpointDto(flat, endpointRuntime(id)) });
           }
           const sendRows = store.sendIntents({ offset: 0, limit: 100 }).items;
           for (const send of toSendDtos(sendRows,await sendThreadNames(native,sendRows))) streams.state({ event: 'send', data: send });
@@ -403,10 +429,10 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     };
     let poll = setInterval(pollStatus, effective.upstream.statusIntervalMs);
     reschedulePoll = ms => { clearInterval(poll); poll = setInterval(pollStatus, ms); };
-    const purgeNow = () => { store.purgeExpired(); log('retention_purged'); };
+    const purgeNow = () => { store.purgeExpired(); log('retention_purged', 'info', 'manager'); };
     const firstPurge = setTimeout(purgeNow, 1000);
     const purge = setInterval(purgeNow, 86400000);
-    log('solwind_started');
+    log('solwind_started', 'info', 'manager');
     return { config, store, native, intake, panel, streams, dispatcher, state,
       endpointAddress: (id: string) => deliveries.get(id)?.delivery.address(),
       async close() {

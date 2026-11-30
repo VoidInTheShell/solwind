@@ -325,7 +325,8 @@ function DaemonCard({ d, account, managedHint }: { d: Daemon; account: Account |
             [
               "令牌权限",
               <span className="flex flex-wrap gap-1">
-                {(account?.scopes ?? []).length === 0 && <span className="text-muted-foreground">—</span>}
+                {/* agent-wechat 不报告令牌的实际权限：空表示未知 */}
+                {(account?.scopes ?? []).length === 0 && <span className="text-muted-foreground">未知（agent-wechat 不报告令牌权限）</span>}
                 {(account?.scopes ?? []).map((s) => (
                   <span key={s} className="rounded border px-1.5 font-mono text-[11px]">
                     {s}
@@ -401,7 +402,7 @@ function StreamCard({ d, account }: { d: Daemon; account: Account | null }) {
             ["已确认游标", <Mono>#{cur?.acked || "—"}</Mono>],
             ["上游最新", <Mono>#{cur?.newest || "—"}</Mono>],
             ["落后", <Mono className={lag !== null && lag > 100 ? "text-warn" : ""}>{lag === null ? "—" : `${fmtNum(lag)} 条`}</Mono>],
-            ["最早可续读", <Mono>#{cur?.retainedFrom || "—"}</Mono>],
+            ["最早可续读", cur?.retainedFrom ? <Mono>#{cur.retainedFrom}</Mono> : <span className="text-muted-foreground">未知</span>],
             ["消费者名", <Mono>solwind</Mono>],
           ]}
         />

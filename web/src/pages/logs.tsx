@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { openStream, type StreamStatus } from "@/lib/sse";
 import type { LogLine, Page } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { pref } from "@/lib/preferences";
 
 const LEVELS: LogLine["level"][] = ["debug", "info", "warn", "error"];
 const LEVEL_CLASS: Record<LogLine["level"], string> = {
@@ -89,11 +90,11 @@ function useLogStream() {
 export function LogsPage() {
   const { all: loaded, pending, flush, status, dropped } = useLogStream();
   const all = loaded ?? [];
-  const [levels, setLevels] = React.useState<LogLine["level"][]>(["info", "warn", "error"]);
+  const [levels, setLevels] = React.useState<LogLine["level"][]>(() => pref<LogLine["level"][]>("preferences.logs.levels", ["info", "warn", "error"]));
   const [source, setSource] = React.useState("all");
   const [q, setQ] = React.useState("");
-  const [wrap, setWrap] = React.useState(true);
-  const [follow, setFollow] = React.useState(true);
+  const [wrap, setWrap] = React.useState(() => pref("preferences.logs.autoScrollWrap", true));
+  const [follow, setFollow] = React.useState(() => pref("preferences.logs.autoScrollWrap", true));
   const [paused, setPaused] = React.useState(false);
   const [size, setSize] = React.useState(PAGE_SIZES[0]);
   const [page, setPage] = React.useState(0);

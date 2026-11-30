@@ -206,6 +206,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
       for (const finish of state.pending) finish(false);
       connections.delete(ws);
       if (!isReverse) inboundCount--;
+      report('transport_disconnected');
     });
     ws.on('message', (data, binary) => {
       if (stopped) return;
@@ -220,6 +221,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
         report('transport_response_failed');
       });
     });
+    report('transport_connected');
     if (state.events) void send(ws, meta('lifecycle', { sub_type: 'connect' }));
   }
 
@@ -276,6 +278,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
       }
       if (!authenticated(req, url, accessToken, config.allowQueryToken)) {
         req.resume();
+        report('transport_auth_failed');
         respond(res, 401, failure(1401, 'Unauthorized'));
         return;
       }
@@ -361,7 +364,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
       if (!safeRequestTarget(req, url)) { rejectUpgrade(socket, 400, 'Bad Request'); return; }
       if (!enableWebSocket || !match || (role !== 'Universal' && match[1])) { rejectUpgrade(socket, 404, 'Not Found'); return; }
       if (!localHostAllowed(req)) { rejectUpgrade(socket, 403, 'Forbidden'); return; }
-      if (!authenticated(req, url, accessToken, config.allowQueryToken)) { rejectUpgrade(socket, 401, 'Unauthorized'); return; }
+      if (!authenticated(req, url, accessToken, config.allowQueryToken)) { report('transport_auth_failed'); rejectUpgrade(socket, 401, 'Unauthorized'); return; }
       if (!originAllowed(req)) { rejectUpgrade(socket, 403, 'Forbidden'); return; }
       if (stopped || inboundCount >= inboundLimit) { rejectUpgrade(socket, 503, 'Busy'); return; }
       wss.handleUpgrade(req, socket, head, ws => {
@@ -398,7 +401,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
     }
     reverse = ws;
     // Observe errors even before open (failed handshakes and shutdown included).
-    ws.on('error', () => report('transport_reverse_error'));
+    ws.on('error', (error: Error) => report(/Unexpected server response: 40[13]\b/.test(error.message) ? 'transport_auth_failed' : 'transport_reverse_error'));
     ws.once('close', () => {
       if (reverse === ws) reverse = null;
       scheduleReconnect();

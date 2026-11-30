@@ -11,6 +11,7 @@ import type { ConfigSnapshot } from "@/lib/types";
 import { CONFIG, OBSERVABILITY } from "@/lib/config-schema";
 import { SETTINGS_TREE, itemsOf, uncoveredKeys, type SettingsCategory, type SettingsSection } from "@/lib/settings-tree";
 import { cn } from "@/lib/utils";
+import { applyTheme, loadPrefs, savePrefs, themeMode, type ThemeMode } from "@/lib/preferences";
 
 const ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   smartphone: Smartphone,
@@ -138,27 +139,13 @@ function SectionCard({ s, values, set, dirty }: { s: SettingsSection; values: Re
   );
 }
 
-// 界面偏好只存在当前浏览器（不经后端）
-const PREFS_KEY = "solwind.preferences";
-const loadPrefs = (): Values => {
-  try {
-    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Values;
-  } catch {
-    return {};
-  }
-};
-const savePrefs = (v: Values) => {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...loadPrefs(), ...v }));
-  } catch {
-    /* 存储不可用时只在本次会话生效 */
-  }
-};
+// 界面偏好只存在当前浏览器（不经后端），见 lib/preferences.ts
 const isPref = (k: string) => k.startsWith("preferences.");
 
 /** 后端读回的值 → 表单值：密钥只回 {configured}，表单留空（留空保存即保留现值）；自动值显示推算结果。 */
 function seedOf(snap: ConfigSnapshot): Values {
-  const out: Values = { ...loadPrefs() };
+  // 显示模式以 solwind.theme 为准（顶栏的主题切换也写它）
+  const out: Values = { ...loadPrefs(), "preferences.appearance.mode": themeMode() };
   for (const [k, v] of Object.entries(snap.values)) out[k] = v !== null && typeof v === "object" && !Array.isArray(v) && "configured" in v ? "" : v;
   for (const [k, a] of Object.entries(snap.automatic)) if (a && (out[k] === "" || out[k] === undefined)) out[k] = a.value;
   return out;
@@ -177,10 +164,7 @@ function CategoryPanel({ c, sec, snap, onSaved }: { c: SettingsCategory; sec: st
   }, [sec, c.id]);
   const onSet = (k: string, v: unknown) => {
     set(k, v);
-    if (k === "preferences.appearance.mode") {
-      const dark = v === "dark" || (v === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.classList.toggle("dark", dark);
-    }
+    if (k === "preferences.appearance.mode") applyTheme(v as ThemeMode);
   };
   const save = async () => {
     const patch: Values = {};

@@ -7,6 +7,8 @@ import { WechatAccountCard } from "@/components/wechat-login";
 import { useLive } from "@/lib/session";
 import { STATE_LEVEL, type Level } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
+import { api, useQuery } from "@/lib/api";
+import type { ConfigSnapshot } from "@/lib/types";
 
 function ChainNode({ title, sub, level, href }: { title: string; sub: React.ReactNode; level: Level; href: string }) {
   return (
@@ -41,6 +43,11 @@ function Stat({ label, value, hint, tone, href }: { label: string; value: string
 
 export function OverviewPage() {
   const { overview, stream } = useLive();
+  // 端点队列满时丢弃的累计条数（签收决定 7）：Endpoint DTO 还没有这个字段，取配置快照里的可观测指标；
+  // 指标每次刷新时重读。
+  const observed = useQuery(() => api.get<ConfigSnapshot>("/api/config"), [overview?.metrics]);
+  const droppedOf = observed.data?.observables["endpoints[].outbox.dropped"];
+  const dropped = (id: string) => (typeof droppedOf === "object" ? droppedOf[id] ?? 0 : 0);
   if (!overview)
     return (
       <div className="flex flex-col gap-5">
@@ -73,6 +80,15 @@ export function OverviewPage() {
         level: "error" as Level,
         text: `${e.name} 未连接，${e.outbox.pending} 条事件在积压`,
         detail: `${ENDPOINT_KIND_LABEL[e.kind]} → ${e.target}`,
+        href: "#/endpoints",
+        action: "查看端点",
+      })),
+    ...enabled
+      .filter((e) => dropped(e.id) > 0)
+      .map((e) => ({
+        level: "warn" as Level,
+        text: `${e.name} 的队列已满，累计丢弃 ${fmtNum(dropped(e.id))} 条最旧的事件`,
+        detail: `磁盘上限 ${fmtNum(Math.round(e.outbox.limitBytes / (1 << 20)))} MB；后端离线期间积压的事件超过上限时丢最旧的，不影响其他端点`,
         href: "#/endpoints",
         action: "查看端点",
       })),
@@ -241,21 +257,24 @@ export function OverviewPage() {
                 <Mono>{(storage.fileBytes / (1 << 20)).toFixed(1)} MB</Mono>
               </a>
             )}
-            <div>
-              <div className="flex items-center gap-3">
-                <HardDrive className="size-4 text-muted-foreground" />
-                <div className="flex-1 text-sm">媒体缓存</div>
-                <Mono>
-                  {metrics.storage.mediaCacheMB} / {metrics.storage.mediaCacheLimitMB} MB
-                </Mono>
+            {/* 媒体缓存：solwind 不缓存媒体（按需代理上游），没有上限时不显示 */}
+            {metrics.storage.mediaCacheLimitMB > 0 && (
+              <div>
+                <div className="flex items-center gap-3">
+                  <HardDrive className="size-4 text-muted-foreground" />
+                  <div className="flex-1 text-sm">媒体缓存</div>
+                  <Mono>
+                    {metrics.storage.mediaCacheMB} / {metrics.storage.mediaCacheLimitMB} MB
+                  </Mono>
+                </div>
+                <div className="mt-2 ml-7 h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary"
+                    style={{ width: `${metrics.storage.mediaCacheLimitMB ? Math.min(100, (metrics.storage.mediaCacheMB / metrics.storage.mediaCacheLimitMB) * 100) : 0}%` }}
+                  />
+                </div>
               </div>
-              <div className="mt-2 ml-7 h-1.5 overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-primary"
-                  style={{ width: `${metrics.storage.mediaCacheLimitMB ? Math.min(100, (metrics.storage.mediaCacheMB / metrics.storage.mediaCacheLimitMB) * 100) : 0}%` }}
-                />
-              </div>
-            </div>
+            )}
             <div className="flex items-start gap-3">
               <Hash className="mt-0.5 size-4 text-muted-foreground" />
               <div className="flex-1 text-sm">
@@ -275,7 +294,7 @@ export function OverviewPage() {
             </div>
             <p className="flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground">
               <CircleAlert className="mt-px size-3.5 shrink-0" />
-              上游事件日志只保留约 10,000 条。最早可续读游标 #{account?.cursor.retainedFrom ?? "—"}。
+              上游事件日志只保留约 10,000 条。{account?.cursor.retainedFrom ? `最早可续读游标 #${account.cursor.retainedFrom}。` : "agent-wechat 不报告最早可续读的游标。"}
             </p>
           </CardContent>
         </Card>

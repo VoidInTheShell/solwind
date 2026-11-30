@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { LEVEL_LABEL, STATE_LEVEL, stateLabel, type Level } from "@/lib/catalog";
 import { Label } from "@/components/ui/label";
 import { errorText } from "@/lib/api";
+import { pref } from "@/lib/preferences";
 
 const LEVEL_CLASS: Record<Level, string> = {
   ok: "text-ok bg-ok/10 border-ok/25",
@@ -157,7 +158,10 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export function fmtTime(iso: string | null | undefined, withDate = false) {
   if (!iso) return "—";
   const d = new Date(iso);
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const h = d.getHours();
+  const t = pref<string>("preferences.appearance.timeFormat", "24h") === "12h"
+    ? `${h < 12 ? "上午" : "下午"} ${h % 12 || 12}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    : `${pad(h)}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   return withDate ? `${d.getMonth() + 1}-${pad(d.getDate())} ${t}` : t;
 }
 export function fmtNum(n: number) {

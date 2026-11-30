@@ -14,6 +14,7 @@ import type { Chat, ConfigSnapshot, HistoryPage, Message, MessageQuery, OneBotEv
 import { api, seg, useQuery } from "@/lib/api";
 import { onStreamMessage, onStreamReady, useAccount, useEndpoints } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import { pref } from "@/lib/preferences";
 
 /** 端点名：取状态流里的端点列表，找不到（已删除）就显示原 id。 */
 function useEpName() {
@@ -31,15 +32,8 @@ interface LogPolicy {
 const PAGE = 50 as const;
 const SETTINGS_HREF = "#/system?cat=data&sec=message-log";
 
-/** 界面偏好只存在浏览器（同设置页的 solwind.preferences）。 */
-function autoRefreshPref(): boolean {
-  try {
-    const v = (JSON.parse(localStorage.getItem("solwind.preferences") ?? "{}") as Record<string, unknown>)["preferences.messageLog.autoRefresh"];
-    return typeof v === "boolean" ? v : true;
-  } catch {
-    return true;
-  }
-}
+/** 界面偏好只存在浏览器（lib/preferences.ts）。 */
+const autoRefreshPref = () => pref("preferences.messageLog.autoRefresh", true);
 
 /** 与 GET /api/messages 的筛选一致，用于判断推送来的消息是否进当前列表。 */
 function matches(m: Message, p: MessageQuery) {

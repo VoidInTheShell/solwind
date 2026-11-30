@@ -17,6 +17,8 @@ export interface DeliveryOptions {
   status: () => unknown;
   /** Resolve config's zero (upstream-derived) payload limit before opening a socket. */
   defaultMaxPayloadBytes: number;
+  /** Transport diagnostic codes (connect/close/auth failure); never carries payloads. */
+  log?: (code: string) => void;
 }
 export async function startEndpointDelivery(options: DeliveryOptions) {
   const { endpoint, store } = options;
@@ -36,7 +38,7 @@ export async function startEndpointDelivery(options: DeliveryOptions) {
       maxPayloadBytes: endpoint.maxPayloadBytes || options.defaultMaxPayloadBytes,
     },
     dispatch: request => options.dispatcher.invoke(request as ActionRequest, { kind: 'endpoint', endpointId: endpoint.id }),
-    selfId: options.selfId, status: options.status,
+    selfId: options.selfId, status: options.status, log: options.log,
   });
   async function post(row: OutboxRow) {
     const event = JSON.parse(row.payload) as Record<string, unknown>;

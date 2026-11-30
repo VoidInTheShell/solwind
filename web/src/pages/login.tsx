@@ -100,7 +100,7 @@ export function LoginPage({ initialized }: { initialized: boolean }) {
     <AuthCard
       step={initialized ? undefined : 0}
       title={initialized ? "登录管理面板" : "初始化管理面板"}
-      description={initialized ? "输入管理密码。" : "首次启动：用初始化令牌设置管理密码。令牌保存在数据目录的 panel/bootstrap-token 文件里，初始化后自动删除。"}
+      description={initialized ? "输入管理密码。" : "首次启动：用初始化令牌设置管理密码。令牌保存在数据目录的 panel/manager/bootstrap-token 文件里，初始化后自动删除。"}
     >
       <form className="flex flex-col gap-4" onSubmit={submit}>
         {!initialized && (

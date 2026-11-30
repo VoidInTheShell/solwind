@@ -23,6 +23,7 @@ import type { EndpointRuntimeSnapshot } from './dto-mapper.ts';
 import { DEBUG_ACTIONS, UpstreamCallRecorder } from './debug-actions.ts';
 import { AvatarCache } from './avatar.ts';
 import { streamDebugUpload } from './multipart.ts';
+import { DebugSendTracker } from './runtime-observer.ts';
 
 export interface PanelOptions {
   dataDir: string; config: ConfigStore; native: NativePort; dispatcher: ActionDispatcher;
@@ -44,6 +45,8 @@ export interface PanelOptions {
   publicOrigin?: string; version?: string;
   /** Login attempt re-read cadence while one is active (default 1000 ms). */
   loginPollMs?: number;
+  /** Runtime log sink; debug invocations are written with source `panel-debug`. */
+  log?: (text: string, level: LogLine['level'], source: LogLine['source']) => void;
 }
 function text(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value) throw new ConfigError('invalid_request', 400, `${field} 必须是非空文本`);
@@ -91,6 +94,8 @@ export async function startPanel(options: PanelOptions) {
     streams.state({ event: 'account', data: state.account });
   } });
   const recorder = options.recorder ?? new UpstreamCallRecorder();
+  const sendTracker = new DebugSendTracker({ status: (endpoint,key) => options.sendStatus ? options.sendStatus(endpoint,key) : Promise.reject(new Error('no_send_status')),
+    publish: data => streams.state({ event:'send-status',data }) });
   const host = options.host ?? config.getGlobal('manager.host');
   const port = options.port ?? config.getGlobal('manager.port');
   const endpoint = (id: string): Endpoint => {
@@ -342,8 +347,17 @@ export async function startPanel(options: PanelOptions) {
       const identity = b.as_endpoint === undefined ? { kind:'panel' as const } : { kind:'endpoint' as const,endpointId:text(b.as_endpoint,'as_endpoint') };
       if (identity.kind === 'endpoint') endpoint(identity.endpointId);
       const started = Date.now();
-      const result = await recorder.run(() => options.dispatcher.invoke({ action:b.action,params:b.params ?? {} } as ActionRequest,identity));
-      return json(res,{ response:result.result,upstream:result.upstream,ms:Date.now()-started });
+      const doc = DEBUG_ACTIONS.find(a => a.name === b.action || a.aliases.includes(b.action as string));
+      const params: Record<string,unknown> = { ...(b.params as Record<string,unknown> | undefined) };
+      // Catalog: a send without a caller key gets debug-<uuid>, so its progress can be followed.
+      if (doc?.tracksSend && doc.params.some(p => p.name === 'idempotency_key') && (typeof params.idempotency_key !== 'string' || !params.idempotency_key)) params.idempotency_key = `debug-${randomUUID()}`;
+      const result = await recorder.run(() => options.dispatcher.invoke({ action:b.action,params } as ActionRequest,identity));
+      const who = identity.kind === 'panel' ? 'panel' : `endpoint ${identity.endpointId}`;
+      const response = result.result;
+      options.log?.(`debug invoke ${b.action as string} as ${who}: retcode ${response.retcode}${response.wording ? ` (${response.wording})` : ''}`, response.retcode === 0 ? 'info' : 'warn', 'panel-debug');
+      const key = doc?.tracksSend && typeof params.idempotency_key === 'string' ? params.idempotency_key : undefined;
+      const sendStages = key ? await sendTracker.begin(identity.kind === 'panel' ? 'panel' : identity.endpointId,key,started) : undefined;
+      return json(res,{ response,upstream:result.upstream,ms:Date.now()-started,...(sendStages ? { sendStages } : {}) });
     }
     if (path.startsWith('/api/client/') && method === 'POST') {
       if (path === '/api/client/login') {
@@ -391,5 +405,7 @@ export async function startPanel(options: PanelOptions) {
   const address = server.address(); if (address && typeof address === 'object') boundPort = address.port;
   config.setDerivePublicBaseUrl(() => `${options.publicOrigin ?? `http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`}/media/`);
   return { server, auth, client, streams, recorder, port:boundPort, publishMessage,
+    /** Upstream send.updated / job.updated: re-read sends started from the debug page. */
+    sendEvent: () => sendTracker.size ? sendTracker.refresh() : Promise.resolve(),
     close:async () => { server.closeAllConnections(); await new Promise<void>((ok,reject) => server.close(e => e ? reject(e) : ok())); client.close(); streams.close(); auth.close(); storage.close(); } };
 }
