@@ -879,6 +879,9 @@ export class ContractStore implements StorePort, PanelStorePort, AccountStatsSto
           )
       `).run(postCutoffIso).changes);
 
+      db.prepare('DELETE FROM endpoint_log WHERE at < ?').run(postCutoffIso);
+      db.prepare("DELETE FROM deliveries WHERE state != 'pending' AND updated_at < ?").run(postCutoffIso);
+
       db.prepare('DELETE FROM message_stats WHERE bucket_hour < ?')
         .run(new Date(nowMs - this.#messageRetentionDays * DAY_MS).toISOString());
 

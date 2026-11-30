@@ -9,6 +9,7 @@ import { startTransports } from './endpoints.ts';
 
 export interface DeliveryOptions {
   onDelivery?: (endpointId: string, cursor: string, outcome: string) => void;
+  active?: () => boolean;
   endpoint: EndpointConfig;
   store: StorePort;
   dispatcher: ActionDispatcher;
@@ -91,7 +92,7 @@ export async function startEndpointDelivery(options: DeliveryOptions) {
     flushing = (async () => {
       do {
         requested = false;
-        if (!endpoint.enabled || signal.aborted) return;
+        if (!endpoint.enabled || signal.aborted || options.active?.() === false) return;
         const rows = store.pending(endpoint.id, 100);
         for (const row of rows) {
           if (signal.aborted) return;
@@ -105,6 +106,19 @@ export async function startEndpointDelivery(options: DeliveryOptions) {
     })().finally(() => { flushing = undefined; });
     return flushing;
   }
+  async function postMeta(event: Record<string, unknown>) {
+    const body = JSON.stringify(event);
+    await fetch(endpoint.url, { method: 'POST', body, redirect: 'manual',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(endpoint.post.timeoutMs)]),
+      headers: { 'Content-Type': 'application/json', 'X-Self-ID': String(options.selfId),
+        ...(endpoint.accessToken ? { Authorization: 'Bearer ' + endpoint.accessToken } : {}),
+        ...(endpoint.post.secret ? { 'X-Signature': 'sha1=' + createHmac('sha1', endpoint.post.secret).update(body).digest('hex') } : {}) },
+    }).then(response => response.body?.cancel()).catch(() => {});
+  }
+  const heartbeat = endpoint.type === 'httpPost' && endpoint.enabled && endpoint.heartbeatIntervalMs > 0
+    ? setInterval(() => void postMeta({ time: Math.floor(Date.now() / 1000), self_id: options.selfId,
+      post_type: 'meta_event', meta_event_type: 'heartbeat', status: options.status(), interval: endpoint.heartbeatIntervalMs }), endpoint.heartbeatIntervalMs)
+    : undefined;
   const run = (async () => {
     while (!signal.aborted) {
       await flush().catch(() => {});
@@ -112,10 +126,17 @@ export async function startEndpointDelivery(options: DeliveryOptions) {
     }
   })();
   return {
+    async lifecycle(sub_type: 'enable' | 'disable') {
+      if (!endpoint.enabled) return;
+      const event = { time: Math.floor(Date.now() / 1000), self_id: options.selfId,
+        post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type };
+      if (endpoint.type !== 'httpPost') { await transport?.publish(event); return; }
+      await postMeta(event);
+    },
     flush,
     address: () => transport?.address() ?? null,
     inspect: () => transport?.inspect(),
     connectedClients: () => transport?.inspect().eventConnections ?? 0,
-    async close() { controller.abort(); await transport?.close(); await run; },
+    async close() { clearInterval(heartbeat); controller.abort(); await transport?.close(); await run; },
   };
 }

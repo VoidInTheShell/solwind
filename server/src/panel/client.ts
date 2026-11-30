@@ -92,9 +92,9 @@ export class PanelClient {
   }
   #stop() { clearInterval(this.#timer); this.#timer = undefined; }
   close() { this.#stop(); }
-  async start(strategy: 'auto' | 'saved-device' | 'qr' = 'auto') {
+  async start(strategy?: 'auto' | 'saved-device' | 'qr') {
     const c = this.config.gatewayConfig().upstream.login;
-    this.login = this.attempt(await this.native.login({ strategy, computerName: c.computerName, timeoutSeconds: c.timeoutSeconds,
+    this.login = this.attempt(await this.native.login({ strategy: strategy ?? c.strategy, computerName: c.computerName, timeoutSeconds: c.timeoutSeconds,
       qrRefresh: { mode: c.qrRefreshMode, maxRefreshes: c.maxRefreshes } }));
     this.login.session = (await this.runtime.state()).session ?? this.login.session;
     this.#watch();

@@ -121,6 +121,7 @@ export class NativeClient {
     finally { scope.close(); }
   }
 
+  setTimeoutMs(ms: number) { this.#timeoutMs = positive(ms); }
   constructor({ url, token, accountId, timeoutMs = 10000, maxResponseBytes = 8 * 1024 * 1024, streamIdleMs = 45000 }: { url: string; token: string; accountId: string; timeoutMs?: number; maxResponseBytes?: number; streamIdleMs?: number }) {
     this.#base = baseURL(url);
     if (!string(token) || CONTROL.test(token) || /[^\x20-\xff]/.test(token) || token.trim() !== token) invalid();

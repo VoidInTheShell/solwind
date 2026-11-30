@@ -8,6 +8,12 @@ export class PanelStreams {
   readonly logs: LogLine[] = [];
   private listeners = new Set<{ channel: string; send: (event: StreamEvent) => void }>();
   private activityId = 0;
+  private logLevel: LogLine['level'] = 'debug';
+  private logMaxEntries = 3000;
+  configureLogs(level: LogLine['level'], maxEntries: number) {
+    this.logLevel = level; this.logMaxEntries = maxEntries;
+    this.logs.splice(0, Math.max(0, this.logs.length - maxEntries));
+  }
   get stateSubscribers() { return [...this.listeners].filter(l => l.channel === 'state').length; }
   get debugSubscribers() { return [...this.listeners].filter(l => l.channel === 'debug').length; }
   subscribe(channel: string, res: ServerResponse, ready: StreamEvent, alive: () => boolean, filter: (e: StreamEvent) => boolean = () => true, replay: StreamEvent[] = []) {
@@ -36,8 +42,11 @@ export class PanelStreams {
   }
   state(event: StateStreamEvent) { this.publish('state', event); }
   log(line: LogLine) {
-    this.logs.push(line); if (this.logs.length > 3000) this.logs.shift();
+    const levels = ['debug', 'info', 'warn', 'error'];
+    if (levels.indexOf(line.level) < levels.indexOf(this.logLevel)) return false;
+    this.logs.push(line); if (this.logs.length > this.logMaxEntries) this.logs.shift();
     this.publish('logs', { event: 'log', data: line });
+    return true;
   }
   activity(row: Omit<ActivityRow, 'id'>) {
     if (!this.debugSubscribers) return;

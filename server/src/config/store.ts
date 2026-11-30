@@ -113,7 +113,7 @@ function defaultItemValue(item: ConfigItem, displayDataDir: string): unknown {
   if (item.key === 'storage.dataDir') return displayDataDir;
   if (item.key === 'storage.databasePath') return `${displayDataDir.replace(/\/$/, '')}/solwind.sqlite`;
   if (item.key === 'upstream.managed.dataDir') return `${displayDataDir.replace(/\/$/, '')}/native`;
-  if (item.key === 'manager.bootstrapTokenFile') return `${displayDataDir.replace(/\/$/, '')}/bootstrap-token`;
+  if (item.key === 'manager.bootstrapTokenFile') return `${displayDataDir.replace(/\/$/, '')}/panel/manager/bootstrap-token`;
   if (item.key === 'upstream.accountId') return 'default';
   if (item.key === 'upstream.managed.executable') return '/usr/local/bin/wx';
   // Schema shows 内置 for display; the runtime needs an executable name (ffmpeg is on PATH in the images).
@@ -801,7 +801,7 @@ export class ConfigStore {
     if (this.derivePublicBaseUrlFn) return this.derivePublicBaseUrlFn();
     const host = String(globalMap['manager.host'] ?? '0.0.0.0');
     const port = Number(globalMap['manager.port'] ?? 5180);
-    const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::1' ? '[::1]' : host;
+    const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host === '::1' ? '[::1]' : host;
     return `http://${displayHost}:${port}/media/`;
   }
 
@@ -813,7 +813,8 @@ export class ConfigStore {
     for (const [k, v] of Object.entries(overrides)) {
       if (v !== undefined) out[k] = structuredClone(v);
     }
-    const dataDir = String(out['storage.dataDir'] ?? this.displayDataDir).replace(/\/$/, '') || '.';
+    out['storage.dataDir'] = this.displayDataDir;
+    const dataDir = this.displayDataDir.replace(/\/$/, '') || '.';
     out['storage.databasePath'] = `${dataDir}/solwind.sqlite`;
     out['upstream.managed.dataDir'] = `${dataDir}/native`;
     out['idMapping.salt'] = this.hashSalt;
