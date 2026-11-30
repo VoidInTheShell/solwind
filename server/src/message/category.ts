@@ -1,13 +1,43 @@
 // Shared source classification for management display and incoming OneBot filtering.
 // Classification is about the conversation source, NOT text/image/native message type.
-const SYSTEM_PEERS = new Set(['filehelper', 'weixin', 'weibo', 'fmessage', 'floatbottle', 'medianote',
+import type { PeerClassification } from '../contract/native.ts';
+
+export type ConversationType = 'T01' | 'T02' | 'T03' | 'T04' | 'T05';
+
+export const SYSTEM_PEERS = new Set(['filehelper', 'weixin', 'weibo', 'fmessage', 'floatbottle', 'medianote',
   'qmessage', 'tmessage', 'masssendapp', 'newsapp', 'blogapp', 'qqmail', 'qqsync', 'lbsapp', 'shakeapp',
   'brandsessionholder', 'brandservicesessionholder', 'appbrandcustomerservicemsg', 'service_officialaccounts',
   'notifymessage', 'notification_messages', '@placeholder_foldgroup', '@opencustomerservicemsg', 'wa_app_kefu_message', 'wxzhifu']);
 
+export function isGroupThreadId(threadId: string): boolean {
+  return threadId.endsWith('@chatroom') || threadId.endsWith('@im.chatroom') || threadId.endsWith('@qy_g');
+}
+
+export function classifyConversation(
+  threadId: string,
+  contact?: { classification?: PeerClassification | { category?: string | null; namespace?: string | null } | null } | null,
+  group?: { classification?: PeerClassification | { category?: string | null; namespace?: string | null } | null } | null,
+): ConversationType {
+  const groupNamespace = group?.classification?.namespace;
+  if (threadId.endsWith('@im.chatroom') || threadId.endsWith('@qy_g') || groupNamespace === 'im_chatroom' || groupNamespace === 'qy') {
+    return 'T03';
+  }
+  if (threadId.endsWith('@chatroom') || group?.classification?.category === 'group' || contact?.classification?.category === 'group') {
+    return 'T02';
+  }
+  const contactCategory = contact?.classification?.category;
+  if (contactCategory === 'business' || threadId.startsWith('gh_')) {
+    return 'T04';
+  }
+  if (contactCategory === 'system' || contactCategory === 'openim_customer_service' || SYSTEM_PEERS.has(threadId) || threadId.endsWith('@kefu.openim')) {
+    return 'T05';
+  }
+  return 'T01';
+}
+
 export function messageCategory(threadId: unknown, contact: { classification?: { category?: string | null } } | null = null) {
   if (typeof threadId !== 'string' || !threadId) return { category: 'other', categorySource: 'unknown' };
-  if (threadId.endsWith('@chatroom') || threadId.endsWith('@im.chatroom') || threadId.endsWith('@qy_g')) {
+  if (isGroupThreadId(threadId)) {
     return { category: 'chat', categorySource: 'identifier' };
   }
   const nativeCategory = contact?.classification?.category;

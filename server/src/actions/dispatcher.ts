@@ -51,7 +51,7 @@ export class Actions {
   }
   peer(kind: string, value: unknown) {
     const native = this.store.nativePeer(kind, id(value));
-    if (!native) fail('unknown_id_use_list_or_incoming_event', 1404);
+    if (!native) fail('unknown_id', 1400);
     return native;
   }
   userInfo(contact: Entity) {
@@ -100,13 +100,12 @@ export class Actions {
       if (!object(request) || typeof request.action !== 'string' || (request.params !== undefined && !object(request.params))) fail('invalid_request');
       const params = request.params ?? {};
       const data = await this.invoke(request.action, params);
-      const pendingSend = ['send_private_msg', 'send_group_msg', 'send_msg'].includes(request.action) && (data as { wechat?: { pending?: boolean } }).wechat?.pending === true;
-      result = { status: pendingSend ? 'async' : 'ok', retcode: pendingSend ? 1 : 0, data };
+      result = { status: 'ok', retcode: 0, data };
     } catch (error) {
       const known = error instanceof ActionError;
       const code = known ? (error as { code: string }).code : (['idempotency_conflict', 'invalid_input'].includes((error as { code: string }).code) ? (error as { code: string }).code : 'backend_unavailable');
       result = { status: 'failed', retcode: known ? error.retcode : code === 'backend_unavailable' ? 1500 : 1400,
-        data: known ? error.data : null, message: code, wording: code };
+        data: known ? error.data : null, message: code === 'send_pending' ? 'Upstream is still processing. Query wechat_get_send_status with this key; do not resend.' : code === 'send_uncertain' ? 'The send outcome is unknown. Query wechat_get_send_status and review; do not resend.' : code, wording: code };
     }
     if (object(request) && own(request, 'echo')) result.echo = request.echo;
     return result;
@@ -127,17 +126,17 @@ export class Actions {
       case 'get_group_info': return this.groupInfo(await this.client.group(this.peer('group', p.group_id), this.signal));
       case 'get_msg': {
         const native = this.store.nativeMessage(id(p.message_id));
-        if (!native) fail('message_not_found', 1404);
+        if (!native) fail('unknown_id', 1400);
         return this.messageView(await this.client.message(native, this.signal));
       }
       case 'send_private_msg': case 'send_group_msg': case 'send_msg': return this.sendText(action, p);
-      case 'get_wechat_send_status': {
+      case 'wechat_get_send_status': {
         const key = this.sendKey(p.idempotency_key);
         const record = this.store.send(key)!;
         if (!record) fail('send_not_found', 1404);
         return this.inspect(key, record.payload);
       }
-      case 'get_wechat_capabilities': return { text: true, images: false, files: false, voice: false, video: false,
+      case 'wechat_get_capabilities': return { text: true, images: false, files: false, voice: false, video: false,
         mentions: false, quoted_replies: false, recall: false, group_management: false,
         cached_contacts_not_verified_friends: true, group_member_counts: false, single_account: true };
       default: fail('unsupported_action', 1404);
@@ -171,8 +170,18 @@ export class Actions {
     if (record.state === 'accepted' && record.messageId) return this.receipt(record!);
     // prepared is definitely unsent: inflight is committed synchronously BEFORE every POST.
     const task = this.perform(key, payload, record.state === 'prepared');
-    this.inflight.set(key, task);
-    try { return await task; } finally { this.inflight.delete(key); }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => {
+      const row = this.store.send(key)!;
+      const state = row.nativeSendId ? 'inflight' : 'needs_review';
+      if (state === 'needs_review') this.store.updateSend(key, { state, errorCode: 'send_uncertain' });
+      reject(new ActionError(state === 'inflight' ? 'send_pending' : 'send_uncertain', 1504, { message_id: null, idempotency_key: key, state, wechat_message_ids: [] }));
+    }, this.sendTimeoutMs); });
+    void task.finally(() => this.inflight.delete(key)).catch(() => {});
+    const bounded = Promise.race([task, timeout]);
+    this.inflight.set(key, bounded);
+    try { return await bounded; } finally { clearTimeout(timer); }
   }
   receipt(record: SendRecord) {
     return { message_id: record.messageId, wechat: { idempotency_key: record.key, state: 'accepted',
@@ -180,11 +189,11 @@ export class Actions {
   }
   uncertain(key: string, code = 'send_outcome_unknown'): never {
     this.store.updateSend(key, { state: 'needs_review', errorCode: code });
-    fail(code, 1504, { idempotency_key: key, needs_review: true });
+    fail('send_uncertain', 1504, { message_id: null, idempotency_key: key, state: 'needs_review', wechat_message_ids: [] });
   }
   pending(key: string, intent: Entity, code = 'send_pending') {
-    this.store.updateSend(key, { state: 'inflight', nativeSendId: intent.id, errorCode: code });
-    return { message_id: null, idempotency_key: key, state: intent.state, wechat: { pending: true } };
+    if (!['accepted', 'failed', 'cancelled', 'needs_review'].includes(this.store.send(key)!.state)) this.store.updateSend(key, { state: 'inflight', nativeSendId: intent.id, errorCode: code });
+    return fail('send_pending', 1504, { message_id: null, idempotency_key: key, state: 'inflight', wechat_message_ids: [] });
   }
   async perform(key: string, payload: SendPayload, fresh: boolean) {
     try { await this.verify(); }
