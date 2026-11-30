@@ -3,7 +3,9 @@
  */
 export type OneBotId = number;
 export type Echo = unknown;
-export type Retcode = 0 | 1 | 1400 | 1401 | 1402 | 1403 | 1404 | 1504;
+/** 1500 internal error; 1503 account not ready / busy (transient); 1504 send outcome not
+ * confirmed by the deadline (see SendPendingData). The async status / retcode 1 is not used. */
+export type Retcode = 0 | 1400 | 1401 | 1402 | 1403 | 1404 | 1500 | 1503 | 1504;
 export interface WechatExtension {
   platform: 'wechat';
   user?: string;
@@ -73,7 +75,7 @@ export type MetaEvent = EventBase & { post_type: 'meta_event' } & (
 );
 export type OneBotEvent = MessageEvent | NoticeEvent | RequestEvent | MetaEvent;
 export interface ActionResponse<T = unknown> {
-  status: 'ok' | 'async' | 'failed';
+  status: 'ok' | 'failed';
   retcode: Retcode;
   data: T | null;
   message: string;
@@ -85,6 +87,15 @@ export type EmptyParams = Record<string, never>;
 export interface SendParams { message: OutgoingMessage; auto_escape?: boolean; idempotency_key?: string }
 export type TargetParams = { message_type?: 'private'; user_id: OneBotId; group_id?: never }
   | { message_type?: 'group'; group_id: OneBotId; user_id?: never };
+/** data of a send that returns 1504 at sendTimeoutMs. `message` explains in plain words:
+ * state "inflight" = upstream is still processing (query wechat_get_send_status, do not resend);
+ * state "needs_review" = outcome unknown, awaiting read-only reconciliation. Never resent. */
+export interface SendPendingData {
+  message_id: null;
+  idempotency_key: string;
+  state: 'inflight' | 'needs_review';
+  wechat_message_ids: OneBotId[];
+}
 export interface SendResult {
   message_id: OneBotId;
   wechat_message_ids: OneBotId[];
@@ -132,7 +143,7 @@ export interface ActionMap {
   get_group_member_info: { params: { group_id: OneBotId; user_id: OneBotId; no_cache?: boolean }; result: GroupMemberInfo };
   delete_msg: { params: { message_id: OneBotId }; result: null };
   get_image: { params: { file: string }; result: MediaResult };
-  get_record: { params: { file: string; out_format: 'mp3' | 'wav' | 'ogg' | 'amr' | 'raw' }; result: RecordResult };
+  get_record: { params: { file: string; /** default: media.voice.transcodeFormat */ out_format?: 'mp3' | 'wav' | 'ogg' | 'amr' | 'raw' }; result: RecordResult };
   get_file: { params: { file_id: string }; result: MediaResult };
   get_group_file_url: { params: { file_id: string; group_id?: OneBotId; busid?: number }; result: { url: string } };
   get_private_file_url: { params: { file_id: string; user_id?: OneBotId }; result: { url: string } };

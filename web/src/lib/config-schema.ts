@@ -111,7 +111,7 @@ export const CONFIG: ConfigItem[] = [
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "普通消息等这么久没有结果，就进入“结果未知”并返回 1504。超过 25 MB 的文件和原画视频例外：agent-wechat 3.2 起会在服务端被拒时自动重试，最长约 15 分钟，这类任务跟随上游任务状态判定，不按这里的超时算。",
+  "why": "发送等这么久还没有结果，就返回错误码 1504，并在说明里写清当前状态：上游仍在处理（比如超过 25 MB 的文件和原画视频，agent-wechat 会在服务端重试最长约 15 分钟）时，记录保持“处理中”，可用 wechat_get_send_status 查询，不要重发；结果确实未知时进入人工核对。",
   "phase": "P1"
  },
  {
@@ -606,12 +606,12 @@ export const CONFIG: ConfigItem[] = [
   "group": "OneBot 端点",
   "scope": "endpoint",
   "type": "int",
-  "default": 262144,
-  "range": "1024..media.upload.maxBytes*1.4",
+  "default": 0,
+  "range": "0..media.upload.maxBytes*1.4",
   "apply": "restart",
   "secret": false,
   "required": false,
-  "why": "限制入站 WS 帧与 HTTP 请求体；需要接收 base64 媒体时要调大，与 media.upload.maxBytes 联动。",
+  "why": "限制入站 WS 帧与 HTTP 请求体。0 表示自动：按出站上传上限的 1.4 倍再加 64 KiB，刚好放得下 base64 编码的最大媒体。",
   "phase": "P1"
  },
  {
@@ -620,12 +620,12 @@ export const CONFIG: ConfigItem[] = [
   "group": "OneBot 端点",
   "scope": "endpoint",
   "type": "int",
-  "default": 8,
-  "range": "1..32",
+  "default": 32,
+  "range": "1..256",
   "apply": "restart",
   "secret": false,
   "required": false,
-  "why": "服务型端点的连接数上限，防止资源耗尽；旧原型硬编码 32。",
+  "why": "服务型端点同时接受的连接数，和原型一致默认 32。",
   "phase": "P2"
  },
  {
@@ -668,31 +668,17 @@ export const CONFIG: ConfigItem[] = [
   "phase": "P3"
  },
  {
-  "key": "endpoints[].outbox.maxPending",
-  "label": "队列上限（条）",
-  "group": "OneBot 端点",
-  "scope": "endpoint",
-  "type": "int",
-  "default": 10000,
-  "range": "0..100000",
-  "apply": "hot",
-  "secret": false,
-  "required": false,
-  "why": "后端断开期间最多替它存多少条事件。和下面的“队列占用上限”哪个先到按哪个算。0 表示不存，后端离线期间的消息直接丢弃。",
-  "phase": "P1"
- },
- {
   "key": "endpoints[].outbox.maxMB",
   "label": "队列占用上限（MB）",
   "group": "OneBot 端点",
   "scope": "endpoint",
   "type": "int",
-  "default": 256,
+  "default": 1024,
   "range": "16..10240",
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "队列在磁盘上最多占多少空间。只计事件本身，不含图片等媒体文件（媒体按需下载，有单独的缓存上限）。",
+  "why": "后端离线期间替它存事件的磁盘空间上限，这是队列唯一的上限，不限条数、不按时间过期。只计事件本身，不含图片等媒体文件（媒体按需下载，有单独的缓存上限）。",
   "phase": "P1"
  },
  {
@@ -706,25 +692,11 @@ export const CONFIG: ConfigItem[] = [
    "drop_oldest",
    "drop_new"
   ],
-  "default": "pause_endpoint",
+  "default": "drop_oldest",
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "暂停：不再给这个端点存新事件并在总览告警，其他端点不受影响，后端恢复并消化积压后自动继续。丢最旧：保证后端回来时拿到的是最近的消息。丢新：保住最早的消息，之后的直接丢弃。",
-  "phase": "P1"
- },
- {
-  "key": "endpoints[].outbox.maxAgeSeconds",
-  "label": "队列消息最长保留（秒）",
-  "group": "OneBot 端点",
-  "scope": "endpoint",
-  "type": "int",
-  "default": 86400,
-  "range": "0..604800",
-  "apply": "hot",
-  "secret": false,
-  "required": false,
-  "why": "后端离线太久时，过期的消息不再补发，避免机器人上线后去回复几天前的消息。0 表示不限。",
+  "why": "队列占满时：丢最旧（默认），后端回来时拿到最近的消息；暂停，不再给这个端点存新事件；丢新，保住最早的消息。三种都会在总览告警并计数，其他端点不受影响，也不会停止接收上游。",
   "phase": "P1"
  },
  {
@@ -741,7 +713,7 @@ export const CONFIG: ConfigItem[] = [
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "你手动停用这个端点时：不存，重新启用后只收新消息；继续存，重新启用后一次补发停用期间的消息（同样受上面的上限和最长保留约束）。",
+  "why": "你手动停用这个端点时：不存，重新启用后只收新消息；继续存，重新启用后一次补发停用期间的消息（同样受队列占用上限约束）。",
   "phase": "P1"
  },
  {
@@ -1204,12 +1176,12 @@ export const CONFIG: ConfigItem[] = [
   "label": "映射哈希盐",
   "group": "ID 映射与存储",
   "scope": "global",
-  "type": "secret",
-  "default": "首次启动随机生成",
+  "type": "string",
+  "default": "",
   "apply": "readonly",
-  "secret": true,
+  "secret": false,
   "required": false,
-  "why": "盐决定 ID 稳定性与不可反推性；生成后不可改，否则所有后端的 ID 失效。是否需要跨实例可迁移待确认。 可在下方“导出与导入映射”中随映射表一起导出。",
+  "why": "默认为空：数字号不保密，任何人都能从原生 ID 算出同一个号，数据库丢了也能重建，方便管理。改了盐，所有后端的 ID 都会变，所以初始化后只读。换机器时直接拷贝数据目录。",
   "phase": "P1"
  },
  {
@@ -1403,12 +1375,12 @@ export const CONFIG: ConfigItem[] = [
   "group": "媒体",
   "scope": "global",
   "type": "int",
-  "default": 26214400,
-  "range": "1..上游各类型上限",
+  "default": 0,
+  "range": "0..上游各类型上限",
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "base64/URL/file 来源的出站媒体统一上限，超出直接拒绝。",
+  "why": "后端发来的图片、语音、视频、文件的大小上限。0 表示跟随上游：按 agent-wechat 报告的各类型上限，超过 25 MB 的文件也能发。填了数字则取它和上游上限中较小的一个。",
   "phase": "P1"
  },
  {
@@ -1542,7 +1514,7 @@ export const CONFIG: ConfigItem[] = [
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "用于幂等查询 get_wechat_send_status 与人工核对 1504；过期清理。",
+  "why": "用于幂等查询 wechat_get_send_status 与人工核对 1504；过期清理。",
   "phase": "P2"
  },
  {
@@ -2334,7 +2306,7 @@ export const OBSERVABILITY: ObsItem[] = [
  },
  {
   "key": "endpoints[].outbox.dropped",
-  "label": "outbox 丢弃/过期数",
+  "label": "outbox 丢弃数",
   "kind": "counter",
   "where": "端点详情",
   "source": "网关自身",

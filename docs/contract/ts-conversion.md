@@ -27,7 +27,7 @@ const typed: Value = value;
 | 目录 | 所有者 | 内容 |
 | --- | --- | --- |
 | `server/src/native/` | A | 上游 HTTP、SSE 边界、分页、资源读取、幂等状态核对；不复制上游状态库 |
-| `server/src/store/` | A | SQLite、ID 分配、迁移、每端点队列、发送意图、投递/端点日志账本 |
+| `server/src/store/` | A | SQLite、ID 分配、建库、每端点队列、发送意图、投递/端点日志账本 |
 | `server/src/inbound/` | A | 事件收取、资源预取、事务提交后 ACK、语音 updated 处理 |
 | `server/src/transport/` | A | 四类端点、心跳、连接、独立消费各自 outbox |
 | `server/src/policy/` | A | 已冻结的端点入站/出站策略求值；B 的 dispatcher 也调用它 |
@@ -35,7 +35,7 @@ const typed: Value = value;
 | `server/src/actions/` | B | OneBot dispatcher 与 actions，发送串行计划、1504 只读核对 |
 | `server/src/media/` | B | 令牌、下载/缓存/转码、`/media/` handler；C 在面板 listener 挂载它 |
 | `server/src/panel/` | C | 冻结 UI 的 REST/SSE、会话、登录、调试、投影与配置读写 |
-| `server/src/config/` | 协调器 | schema 边界加载、默认值、热生效、旧配置迁移 |
+| `server/src/config/` | 协调器 | schema 边界加载、默认值、热生效（不迁移旧配置） |
 | `server/src/runtime/` | 协调器 | 组合根、进程监管、私有文件工具、生命周期 |
 | `server/src/contract/`、`docs/contract/` | **协调器独占** | 本任务交付；后续 worker 提变更请求，不自行改共享文件 |
 | `clients/python/` | D | 下述共享 Python 包；不依赖 Node 源码 |
@@ -92,38 +92,27 @@ const typed: Value = value;
 
 `native.ts` 是 A 提供的 NativePort；`store.ts` 是 A 提供的 StorePort；B 提供 EventConverter 和 ActionDispatcher；C 调用 dispatcher，不能另写一套 debug actions。组合根、接口修改和数据库迁移由协调器审核。
 
-入站：A SSE 收到 envelope → B prepare 预取资源/媒体（事务外）→ 单 SQLite 同步事务内分配映射、B convert、按每端点策略记录所有 outbox 和 delivery、推进 persisted cursor → commit → A ACK → 各端点独立消费。没有媒体就按配置超时降级，未知 kind 跳过但推进 cursor。`message.updated` 只刷新媒体/详情，不二次推送。无消费端且队列满时停止 ACK，不能让一个 socket 写成功就删掉其他端点的行。
+入站：A SSE 收到 envelope → B prepare 预取资源/媒体（事务外）→ 单 SQLite 同步事务内分配映射、B convert、按每端点策略记录所有 outbox 和 delivery、推进 persisted cursor → commit → A ACK → 各端点独立消费。没有媒体就按配置超时降级，未知 kind 跳过但推进 cursor。`message.updated` 只刷新媒体/详情，不二次推送。每端点队列只受磁盘占用上限约束，满了按 onFull 处理（默认丢最旧）并告警，不停止 ACK 上游；不能让一个 socket 写成功就删掉其他端点的行。
 
-出站：端点身份/策略 → B 校验和拆条 → A store 先持久化 part intent → A native 请求，键为 `<caller key>#<0-based index>`，按顺序发送。`1504` 停止后续 part；只读查状态，不更换键自动重发。上游媒体任务（大文件可运行约 15 分钟）按任务状态完成，不被普通 sendTimeout 截成未知。
+出站：端点身份/策略 → B 校验和拆条 → A store 先持久化 part intent → A native 请求，上游键为 `<endpoint_id>:<caller key>#<0-based index>`，按顺序发送。到 `sendTimeoutMs` 仍无结果的发送返回 `1504` 并停止后续 part：上游仍在处理（如大文件任务可运行约 15 分钟）时记录保持 inflight、继续跟随任务状态，`message` 说明可查询勿重发；结果确实未知时进入 needs_review。都只读查状态，不更换键自动重发。
 
 `wechat` 固定标识平台，默认 `get_version_info.app_name=SolWind`；兼容身份仅改变端点自报名称，不改变原生身份/权限。空群名片回退 nickname，未知角色记 member + role_known=false。数字 ID 只接受已映射项，群白/黑名单保存原生字符串。
 
 ### 配置形状与默认值
 
-`config.ts` 的平铺键、值类型和派生树与当前 frontend schema 一一对应，实际 **148 键 + 42 个指标**（任务文字写 146；这里不删去多出的键）。执行 `npm run typecheck` 同时运行 `check-config-parity.mjs`，校验集合、双向遗漏、重复、标量/list/enum 值类型和树叶路径。没有导入 frontend 运行时代码。
+`config.ts` 的平铺键、值类型和派生树与当前 frontend schema 一一对应，实际 **146 键 + 42 个指标**（2026-11-30 签收删除 outbox 的条数上限和过期时间两键）。执行 `npm run typecheck` 同时运行 `check-config-parity.mjs`，校验集合、双向遗漏、重复、标量/list/enum 值类型和树叶路径。没有导入 frontend 运行时代码。
 
 设计中的 `message_format` / `report_self_message` / heartbeat / `unsupported_segment` 对应实际 `messageFormat` / `reportSelfMessage` / `heartbeatIntervalMs` / `policy.unsupportedSegment`；不保留第二套别名。端点列表摘要沿用 mock 的 `format/reportSelf/heartbeatMs`，编辑 GET 返回 schema 平铺值，避免从摘要反拼配置而丢字段。
 
-默认媒体 token=3600 秒且可复用、ready 等待=30000ms、登录超时=300 秒（10–900）、消息映射=30 天、outbox=10000 条和 256 MiB、停用=skip、identity=solwind。其他默认值以 schema 为准，尚有冲突项见 README；不把 schema 中可选但违背设计的模式静默启用。自动 publicBaseUrl 保存自动模式并回显派生值，偏好只留浏览器，秘密值 GET 不返回明文。
+默认媒体 token=3600 秒且可复用、ready 等待=30000ms、登录超时=300 秒（10–900）、消息映射=30 天、outbox 只限磁盘占用 1024 MB、满了丢最旧、停用=skip、identity=solwind。其他默认值以 schema 为准，尚有冲突项见 README；不把 schema 中可选但违背设计的模式静默启用。自动 publicBaseUrl 保存自动模式并回显派生值，偏好只留浏览器，秘密值 GET 不返回明文。
 
-## SQLite 与原型迁移
+## SQLite
 
-`schema.sql` 是新库 DDL，**不是对旧库直接执行的迁移脚本**。metadata 维持账号/daemon 绑定、hash_salt 和 schema_version；cursor 单独记录 persisted/acked。`id_map` 只放 user/group，`(kind,native)` 和 `num` 各唯一；`message_map` 独立存 `(account_id,native)`、数字号、server_id、thread_id、保留期。理由是设计分别给 peer/message 两个数字空间，原型也已经重复使用数字；不能合成一个全对象 num UNIQUE 后悄悄改旧号。新的 peer 候选在 [10^9, 2^31−1)，消息在 [1, 2^31−1)，碰撞线性探测；具体盐参与方式尚需协调器确认，不在本任务编造。
-
-迁移必须在离线备份和原型独占锁下事务完成，保留回退备份：
-
-| 原表 | 迁移 |
-| --- | --- |
-| `metadata` | 原样保留 binding 和其他元数据；旧 cursor 转入命名 consumer 的 cursor 行。生成一次 salt，不重算任何旧数字 |
-| `peers` | id→num、native_id→native、保留 kind；旧号即使低于新范围或高于 int32 也不强制重编号。无旧 first_seen，记录迁移时间并注明来源 |
-| `messages` | id→num、native_id→native，account_id 取已绑定账号；server_id/thread_id 暂 null，后续读资源补齐。旧映射无创建时间，不猜其已过期；expires_at=null 等待明确迁移保留策略 |
-| `outbox` | 冻结当时配置的端点集合，对原 event/cursor 扇出独立行，不重转正文、不改变 cursor。如何处理已部分投递的全局队列无法从原库恢复，必须报告并人工确认迁移清单；不冒充已投递 |
-| `sends` | 保留原 key/hash/payload/state/native_send_id/message_id/error_code；旧发送不追加 `#0` 再请求，也不自动重试。无端点信息的记录用保留迁移身份隔离，legacy key 解析/查询兼容由 A 提供；时间未知保留 null |
-| `event_post_attempts` | 原 endpoint_id/event_id/payload_hash/state 原样保留并映射到迁移事件账本；unknown 已认领状态绝不能再次 POST。完成 fan-out ID 对照表后再切换消费者 |
+solwind 用全新数据库启动，**不迁移原型的数据库、配置和管理密码**（用户 2026-11-30 签收），原型的旧配置适配层（`config/legacy*.ts`）在接入新配置加载时删除。`schema.sql` 是新库 DDL。metadata 维持账号/daemon 绑定、hash_salt 和 schema_version；cursor 单独记录 persisted/acked。`id_map` 只放 user/group，`(kind,native)` 和 `num` 各唯一；`message_map` 独立存 `(account_id,native)`、数字号、server_id、thread_id、保留期。设计给 peer/message 两个数字空间：peer 在 [10^9, 2^31−1)，消息在 [1, 2^31−1)，算法见 README 的签收决定。
 
 `endpoint_registry` 保留删除标记，改名不改队列身份。`endpoint_log` 与 `deliveries` 支持每端点日志和消息投递状态；`conversation_settings` 保存每会话转发设置/最后入站时间；`send_reviews` 是人工观察，不覆盖上游事实。`panel_messages` 是可丢弃、受 messageLog 配置约束的显示投影，不是原生消息真相。运行日志和端点日志只写脱敏摘要，不写正文/token；消息页面读取资源或经授权配置的消息投影。
 
-只清理达到配置保留期的终结记录；未完结 outbox、未知发送、未核对 POST 不能被周期清理抹掉。用户/群映射永不删，消息 map 的新行按30天配置保留，过期查询/引用/撤回返回消息不存在。导入先比对 binding、盐、两方向数字冲突，列出冲突；有冲突先不提交、不改旧号。导出包含盐，只能由已认证面板获取。
+只清理达到配置保留期的终结记录；未完结 outbox（占满丢最旧除外）、未知发送、未核对 POST 不能被周期清理抹掉。用户/群映射永不删，消息 map 的新行按30天配置保留，过期查询/引用/撤回返回消息不存在。不做映射导出导入，换机器拷贝数据目录。
 
 ## D 线的位置与依赖
 

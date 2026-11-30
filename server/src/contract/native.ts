@@ -87,12 +87,20 @@ export interface NativePort {
   group(id: string): Promise<NativeGroup>;
   members(id: string, query?: PageQuery): Promise<NativeGroupMemberPage>;
   member(groupId: string, username: string): Promise<NativeGroupMemberLookup>;
+  threads(query?: PageQuery): Promise<NativeThreadPage>;
   history(threadId: string, query?: PageQuery): Promise<NativeMessagePage>;
+  /** POST contact-sync / group-sync; poll the returned operation. */
+  syncContacts(): Promise<NativeOperation>;
+  syncGroups(): Promise<NativeOperation>;
   events(after: string): AsyncIterable<NativeEvent>;
   ack(consumer: string, request: EventAckRequest): Promise<unknown>;
   send(request: NativeSendRequest, headers: NativeMutationHeaders): Promise<NativeSendResponse>;
   sendStatus(id: string): Promise<NativeSendResponse>;
   sendByKey(key: string): Promise<NativeSendResponse>;
+  /** Only before the send went out; a later cancel returns the upstream error unchanged. */
+  cancelSend(id: string): Promise<NativeSendResponse>;
+  cancelJob(id: string): Promise<MediaJob>;
+  retryJob(id: string, request?: { reuseCompletedUpload?: boolean | null }): Promise<MediaJob>;
   upload(request: NativeUploadRequest): Promise<OwnedMediaSource>;
   media(messageId: string): Promise<NativeMessageMediaResponse>;
   transfer(messageId: string, request: MediaTransferRequest): Promise<MediaJob>;
@@ -104,6 +112,7 @@ export interface NativePort {
   leaveGroup(id: string, headers: NativeMutationHeaders): Promise<NativeOperation>;
   removeGroupMembers(id: string, request: NativeGroupMembersRequest, headers: NativeMutationHeaders): Promise<NativeOperation>;
   setMyGroupName(id: string, request: NativeGroupMyNameRequest, headers: NativeMutationHeaders): Promise<NativeOperation>;
+  contactRequests(query?: NativeContactRequestQuery): Promise<NativeContactRequestPage>;
   contactRequest(id: string): Promise<NativeContactRequest>;
   acceptContactRequest(id: string, request: NativeContactRequestAccept, headers: NativeMutationHeaders): Promise<NativeOperation>;
   login(request: LoginRequest, headers?: NativeMutationHeaders): Promise<NativeOperation>;
@@ -151,6 +160,12 @@ export interface NativeRoutes {
   'POST /v1/accounts/{a}/groups/{id}/leave': NativeRoute<NoParams, NoParams, NativeOperation>;
   'DELETE /v1/accounts/{a}/groups/{room}/members': NativeRoute<NoParams, NativeGroupMembersRequest, NativeOperation>;
   'PUT /v1/accounts/{a}/groups/{id}/my-name': NativeRoute<NoParams, NativeGroupMyNameRequest, NativeOperation>;
+  'GET /v1/accounts/{a}/contact-requests': NativeRoute<NativeContactRequestQuery, never, NativeContactRequestPage>;
+  'POST /v1/accounts/{a}/contact-sync': NativeRoute<NoParams, NoParams, NativeOperation>;
+  'POST /v1/accounts/{a}/group-sync': NativeRoute<NoParams, NoParams, NativeOperation>;
+  'POST /v1/accounts/{a}/sends/{id}/cancel': NativeRoute<NoParams, NoParams, NativeSendResponse>;
+  'POST /v1/accounts/{a}/jobs/{id}/cancel': NativeRoute<NoParams, NoParams, MediaJob>;
+  'POST /v1/accounts/{a}/jobs/{id}/retry': NativeRoute<NoParams, { reuseCompletedUpload?: boolean | null }, MediaJob>;
   'GET /v1/accounts/{a}/contact-requests/{id}': NativeRoute<NoParams, never, NativeContactRequest>;
   'POST /v1/accounts/{a}/contact-requests/{id}/accept': NativeRoute<NoParams, NativeContactRequestAccept, NativeOperation>;
   'POST /v1/accounts/{a}/login-attempts': NativeRoute<NoParams, LoginRequest, NativeOperation>;
@@ -392,6 +407,11 @@ export type NativeContactRequestMessage = {
 };
 
 /** Request-list filters. Both directions are included when omitted. */
+/** Page shape as other NativePage resources; items are read with the same minimal subset. */
+export type NativeContactRequestPage = {
+  "items": NativeContactRequest[];
+  "nextCursor": string | null;
+};
 export type NativeContactRequestQuery = {
   "actionable"?: boolean | null;
   "cursor"?: string | null;

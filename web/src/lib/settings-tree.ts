@@ -166,7 +166,7 @@ export const ENDPOINT_SECTIONS: { id: string; label: string; description?: strin
     label: "投递队列",
     description: "后端断开期间先把事件存下来，恢复后按顺序补发。每个端点各有一个队列，互不影响。",
     note: "条数上限和占用上限哪个先到按哪个算。队列满时只影响这个端点，不会拖慢微信收消息，也不会影响其他端点。",
-    keys: ["outbox.maxPending", "outbox.maxMB", "outbox.onFull", "outbox.maxAgeSeconds", "outbox.whileDisabled"],
+    keys: ["outbox.maxMB", "outbox.onFull", "outbox.whileDisabled"],
   },
   { id: "inbound", label: "入站过滤", description: "这个后端能收到哪些微信消息。", note: "只影响之后收到的消息。名单填原生 ID（wxid 或 …@chatroom），# 后面可以写备注。", keys: CONFIG.filter((c) => c.key.startsWith("endpoints[].policy.inbound.")).map((c) => c.key.replace("endpoints[].", "")) },
   {

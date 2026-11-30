@@ -10,7 +10,7 @@ npm ci --offline --no-audit --no-fund
 added 2 packages
 npm run typecheck
 > tsc --noEmit && node ../docs/contract/check-config-parity.mjs
-Config parity: 148/148 keys; tree 148; observables 42/42; mismatches = 0
+Config parity: 146/146 keys; tree 146; observables 42/42; mismatches = 0
 npm run check
 Syntax and whitespace checks passed.
 npm test

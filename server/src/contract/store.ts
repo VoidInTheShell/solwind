@@ -6,8 +6,7 @@ export type PeerKind = 'user' | 'group';
 export interface IdMapRow { kind: PeerKind; native: string; num: number; first_seen: string }
 export interface MessageMapRow {
   account_id: string; native: string; num: number; server_id: string | null;
-  /** Nullable only for migrated rows not yet enriched from upstream. */
-  thread_id: string | null; first_seen: string; expires_at: string | null;
+  thread_id: string; first_seen: string; expires_at: string;
 }
 export interface StoreBinding { serverId: string; accountId: string; ownUsername: string }
 export interface CursorRow { consumer: string; persisted: string; acked: string; updated_at: string }
@@ -21,8 +20,7 @@ export interface SendIntentRow {
   payload_hash: string; payload: string; action: string; thread_id: string; state: string;
   native_send_id: string | null; native_job_id: string | null; message_num: number | null;
   server_id: string | null; error_code: string | null; failure_detail: string | null;
-  /** Legacy sends have no timestamps; migration preserves null, never guesses expiry. */
-  created_at: string | null; updated_at: string | null; expires_at: string | null;
+  created_at: string; updated_at: string; expires_at: string | null;
 }
 export interface EventPostAttemptRow {
   endpoint_id: string; event_id: number; payload_hash: string; state: string;
@@ -36,15 +34,6 @@ export interface DeliveryRow {
   endpoint_id: string; account_id: string; message_native: string; cursor: string;
   state: string; reason: string | null; updated_at: string;
 }
-export interface IdMapExport {
-  version: 1;
-  binding: StoreBinding;
-  /** Sensitive export material: export only through authenticated panel, never log it. */
-  hash_salt: string;
-  peers: IdMapRow[];
-  messages: MessageMapRow[];
-}
-export interface ImportConflict { kind: PeerKind | 'message'; native: string; existing: number; incoming: number }
 export interface InboundDelivery { endpointId: string; event: OneBotEvent; eventIndex: number }
 /** One transaction allocates mappings, records every eligible endpoint's outbox/delivery
  * and advances persisted cursor. ACK follows commit. No network await inside transaction.
@@ -67,8 +56,6 @@ export interface StorePort {
   claimPost(endpointId: string, eventId: number, hash: string): EventPostAttemptRow;
   settlePost(endpointId: string, eventId: number, state: string): void;
   appendEndpointLog(row: Omit<EndpointLogRow, 'id'>): void;
-  exportIds(): IdMapExport;
-  previewImport(data: IdMapExport): ImportConflict[];
   close(): void;
 }
 /** Integration seam: A owns intake/ACK; B owns conversion; coordinator wires them.
@@ -100,6 +87,4 @@ export interface PanelStorePort {
   conversations(): { native: string; forward: 'default' | 'on' | 'off'; last_inbound_at: string | null }[];
   setConversation(native: string, forward: 'default' | 'on' | 'off'): void;
   reviewSend(endpointId: string, callerKey: string, resolution: 'sent' | 'not_sent'): void;
-  /** Import never rewrites existing numbers; check both directions, binding and salt. */
-  importIds(data: IdMapExport): { imported: number; conflicts: ImportConflict[] };
 }

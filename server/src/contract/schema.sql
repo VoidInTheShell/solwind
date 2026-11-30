@@ -1,19 +1,18 @@
--- Contract v1, not run by the prototype. Migration is a separate coordinator-owned task.
+-- Contract v1, not run by the prototype. solwind starts from a fresh database (no prototype migration).
 -- The process holds the existing exclusive ownership lock; all timestamps are RFC3339 TEXT.
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 -- Required metadata: schema_version, binding (serverId/accountId/ownUsername), hash_salt.
--- hash_salt defaults to the empty string (coordinator decision 2026-11-28) so a lost database
--- regenerates the same numbers; import/export still carry it. See docs/contract/README.md.
+-- hash_salt defaults to the empty string (signed off 2026-11-30): numbers are not secret and are
+-- meant to be recomputable from native IDs. No import/export: move machines by copying the data dir.
 CREATE TABLE cursor (
   consumer TEXT PRIMARY KEY,
   persisted TEXT NOT NULL,
   acked TEXT NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
--- Users (including self) and groups share a numeric space. Messages have their own
--- space: legacy peers and messages already reuse numbers; message_map preserves both.
+-- Users (including self) and groups share a numeric space. Messages have their own space.
 CREATE TABLE id_map (
   kind TEXT NOT NULL CHECK (kind IN ('user', 'group')),
   native TEXT NOT NULL,
@@ -26,9 +25,9 @@ CREATE TABLE message_map (
   native TEXT NOT NULL,
   num INTEGER NOT NULL UNIQUE,
   server_id TEXT,
-  thread_id TEXT,
+  thread_id TEXT NOT NULL,
   first_seen TEXT NOT NULL,
-  expires_at TEXT,
+  expires_at TEXT NOT NULL,
   PRIMARY KEY (account_id, native)
 ) STRICT;
 CREATE INDEX message_map_server ON message_map(account_id, thread_id, server_id);
@@ -58,7 +57,8 @@ CREATE TABLE outbox (
 ) STRICT;
 CREATE INDEX outbox_pending ON outbox(endpoint_id, outcome, id);
 -- key = caller key + '#' + zero-based part_index; caller identity is endpoint_id
--- (or reserved panel identity). upstream_key is persisted before network effects.
+-- (or reserved panel identity). upstream_key = endpoint_id + ':' + key, so two endpoints
+-- using the same caller key never collide upstream. Persisted before network effects.
 CREATE TABLE send_intents (
   endpoint_id TEXT NOT NULL,
   key TEXT NOT NULL,
@@ -76,8 +76,8 @@ CREATE TABLE send_intents (
   server_id TEXT,
   error_code TEXT,
   failure_detail TEXT,
-  created_at TEXT,
-  updated_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
   expires_at TEXT,
   PRIMARY KEY (endpoint_id, key),
   UNIQUE (endpoint_id, caller_key, part_index)

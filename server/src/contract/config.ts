@@ -87,9 +87,9 @@ export interface ConfigValues {
   "endpoints[].enableWebSocket": boolean;
   /** HTTP 服务提供 SSE 事件; endpoint; restart; P3. */
   "endpoints[].enableSse": boolean;
-  /** 单帧/请求体上限(bytes); endpoint; restart; P1; 1024..media.upload.maxBytes*1.4. */
+  /** 单帧/请求体上限(bytes); endpoint; restart; P1; 0=自动..media.upload.maxBytes*1.4. */
   "endpoints[].maxPayloadBytes": number;
-  /** 最大并发连接数; endpoint; restart; P2; 1..32. */
+  /** 最大并发连接数; endpoint; restart; P2; 1..256. */
   "endpoints[].maxConnections": number;
   /** 上报超时(ms); endpoint; hot; P1; 100..120000. */
   "endpoints[].post.timeoutMs": number;
@@ -97,14 +97,10 @@ export interface ConfigValues {
   "endpoints[].post.secret": string;
   /** 处理上报响应快速操作; endpoint; hot; P3. */
   "endpoints[].post.quickOperation": boolean;
-  /** 队列上限（条）; endpoint; hot; P1; 0..100000. */
-  "endpoints[].outbox.maxPending": number;
   /** 队列占用上限（MB）; endpoint; hot; P1; 16..10240. */
   "endpoints[].outbox.maxMB": number;
   /** 队列满了怎么办; endpoint; hot; P1. */
   "endpoints[].outbox.onFull": "pause_endpoint" | "drop_oldest" | "drop_new";
-  /** 队列消息最长保留（秒）; endpoint; hot; P1; 0..604800. */
-  "endpoints[].outbox.maxAgeSeconds": number;
   /** 停用期间是否继续存消息; endpoint; hot; P1. */
   "endpoints[].outbox.whileDisabled": "skip" | "keep";
   /** 对上游展示的身份; endpoint; hot; P1. */
@@ -197,7 +193,7 @@ export interface ConfigValues {
   "media.fileUri.allowedDirs": string[];
   /** 允许拉取内网 URL; global; hot; P2. */
   "media.remote.allowPrivateNetwork": boolean;
-  /** 出站上传大小上限; global; hot; P1; 1..上游各类型上限. */
+  /** 出站上传大小上限; global; hot; P1; 0=跟随上游..上游各类型上限. */
   "media.upload.maxBytes": number;
   /** 图片消息段的 file 字段; global; hot; P1. */
   "media.image.fileField": "link" | "name";
@@ -368,10 +364,8 @@ export type ConfigTree = {
       quickOperation: ConfigValues["endpoints[].post.quickOperation"];
     };
     outbox: {
-      maxPending: ConfigValues["endpoints[].outbox.maxPending"];
       maxMB: ConfigValues["endpoints[].outbox.maxMB"];
       onFull: ConfigValues["endpoints[].outbox.onFull"];
-      maxAgeSeconds: ConfigValues["endpoints[].outbox.maxAgeSeconds"];
       whileDisabled: ConfigValues["endpoints[].outbox.whileDisabled"];
     };
     compat: {
@@ -581,7 +575,7 @@ export interface ObservableValues {
   "endpoints[].connections": unknown[];
   /** 端点 outbox 深度/最旧事件年龄; gauge. */
   "endpoints[].outbox": number | Record<string, number>;
-  /** outbox 丢弃/过期数; counter. */
+  /** outbox 丢弃数; counter. */
   "endpoints[].outbox.dropped": number | Record<string, number>;
   /** 已投递事件数/最后投递时间; counter. */
   "endpoints[].delivered": number | Record<string, number>;

@@ -1,6 +1,5 @@
 /** Panel DTOs follow frozen frontend declaration shapes; no runtime dependency on web/. */
 import type { ConfigValues, ConfigKey, ObservableSnapshot } from './config.ts';
-import type { IdMapExport, ImportConflict } from './store.ts';
 import type { ActionName, ActionRequest, ActionResponse, OneBotEvent, SendStatusResult } from './onebot.ts';
 
 export interface Account {
@@ -31,6 +30,9 @@ export interface Account {
   pipeline: "running" | "backpressure" | "cursor_expired" | "identity_mismatch" | "paused";
 }
 
+/** Panel DTO names differ from config keys; map explicitly at the panel boundary:
+ * kind http-server/http-post/ws-server/ws-reverse ↔ endpoints[].type httpServer/httpPost/wsServer/wsClient;
+ * role API ↔ Api (Universal/Event unchanged); policy.groupMode denylist ↔ blocklist. */
 export type EndpointKind = "http-server" | "http-post" | "ws-server" | "ws-reverse";
 
 export interface Endpoint {
@@ -45,7 +47,8 @@ export interface Endpoint {
   format: "array" | "string";
   reportSelf: boolean;
   heartbeatMs: number;
-  outbox: { pending: number; limit: number };
+  /** Only limit is disk usage (endpoints[].outbox.maxMB); no count limit. */
+  outbox: { pending: number; bytes: number; limitBytes: number };
   stats: { eventsOut24h: number; actions24h: number; failed24h: number; lastEventAt: string | null };
   clients: number;
   policy: {
@@ -317,7 +320,10 @@ export interface PanelRoutes {
   'POST /api/client/login': Route<None, { strategy?: 'auto' | 'saved-device' | 'qr' }, LoginAttempt, 202>;
   'POST /api/client/connect': Route<None, None, ClientState, 202>;
   'POST /api/client/disconnect': Route<None, None, ClientState>;
-  'POST /api/client/logout': Route<None, { confirm: true }, ClientState>;
+  'POST /api/client/logout': Route<None, None, ClientState>;
+  /** Recovery from pipeline=cursor_expired: skip the gap and resume from the newest upstream
+   * cursor. The skipped range is logged; the panel's two-step confirm is the only gate. */
+  'POST /api/client/skip-to-latest': Route<None, None, ClientState>;
   'POST /api/client/restart': Route<None, None, ClientState, 202>;
   'POST /api/client/login/refresh': Route<None, { attemptId: string }, LoginAttempt, 202>;
   'POST /api/client/login/cancel': Route<None, { attemptId: string }, ClientState>;
@@ -327,7 +333,7 @@ export interface PanelRoutes {
   'GET /api/endpoints/:id': Route<None, never, EndpointEditor>;
   'POST /api/endpoints': Route<None, { values: ValuePatch<EndpointKey> }, EndpointEditor, 201>;
   'PATCH /api/endpoints/:id': Route<None, { revision: number; values: ValuePatch<EndpointKey> }, EndpointEditor>;
-  'DELETE /api/endpoints/:id': Route<None, { revision: number; confirm: true }, { deleted: true }>;
+  'DELETE /api/endpoints/:id': Route<None, { revision: number }, { deleted: true }>;
   'GET /api/endpoints/:id/logs': Route<EndpointLogQuery, never, Page<EndpointLog>>;
   'GET /api/config': Route<None, never, ConfigSnapshot>;
   'PATCH /api/config': Route<None, { revision: number; values: ValuePatch<GlobalKey> }, ConfigSnapshot>;
@@ -335,14 +341,13 @@ export interface PanelRoutes {
   'GET /api/chats': Route<PageQuery & { kind?: string }, never, Page<Chat>>;
   'PATCH /api/chats/:native': Route<None, { forward: Chat['forward'] }, Chat>;
   'POST /api/chats/sync': Route<None, None, { operationId: string }, 202>;
-  'GET /api/ids/export': Route<None, never, IdMapExport>;
-  'POST /api/ids/import/preview': Route<None, { data: IdMapExport }, { conflicts: ImportConflict[]; canImport: boolean }>;
-  'POST /api/ids/import': Route<None, { data: IdMapExport; confirm: true }, { imported: number }>;
   'GET /api/messages': Route<MessageQuery, never, Page<Message>>;
   'GET /api/messages/:id': Route<None, never, { message: Message; onebot: OneBotEvent | null }>;
   'GET /api/sends': Route<SendQuery, never, Page<Send>>;
   'GET /api/sends/:id': Route<None, never, { send: Send; status: SendStatusResult }>;
   'POST /api/sends/:id/reconcile': Route<None, None, { send: Send; status: SendStatusResult }>;
+  /** Cancel a send upstream has not sent yet; a later cancel returns the upstream error. */
+  'POST /api/sends/:id/cancel': Route<None, None, Send>;
   'POST /api/sends/:id/review': Route<None, { resolution: 'sent' | 'not_sent' }, Send>;
   'GET /api/logs': Route<LogQuery, never, Page<LogLine>>;
   'GET /api/about': Route<None, never, { version: string; node: string; uptimeSeconds: number; platform: string }>;

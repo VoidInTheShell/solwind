@@ -7,13 +7,13 @@
 | [转换计划](ts-conversion.md) | Node 原生 TS、21 个旧模块的最终位置、所有权、转换顺序、打包、迁移、Python 包 |
 | [native.ts](../../server/src/contract/native.ts) | 75 个上游 OpenAPI schema 的所需闭包、账号/能力最小子集、12 类事件、send/upload/media 和 NativePort |
 | [onebot.ts](../../server/src/contract/onebot.ts) | v11 事件/段/所有设计 action 的参数与结果、wechat 扩展、1504/wording |
-| [config.ts](../../server/src/contract/config.ts) | 148 个真实配置键、类型树、42 个指标、每端点策略（任务说明写146，以实际文件为准） |
+| [config.ts](../../server/src/contract/config.ts) | 146 个真实配置键、类型树、42 个指标、每端点策略（任务说明写146，以实际文件为准） |
 | [store.ts](../../server/src/contract/store.ts)、[schema.sql](../../server/src/contract/schema.sql) | ID/消息映射、游标、独立队列、发送意图、投递与面板账本、事务/转换/分发 port |
 | [panel-api.ts](../../server/src/contract/panel-api.ts) | 所有页面所需 REST，cookie/CSRF，会话/daemon、日志/活动 SSE，调试与媒体路由 |
 | [index.ts](../../server/src/contract/index.ts) | Native/OneBot/Config/Store/Panel 类型命名空间导出，避免同名 DTO 冲突 |
 | [配置检查](check-config-parity.mjs)、[Node 证明](prove-type-stripping.mjs) | 离线键/类型双向核对和实际 `.ts` 测试执行 |
 
-面板路由覆盖：overview 总览；client 登录/二维码/断连/重连/监管；endpoints 列表/编辑/开关/日志；chats 搜索/转发/同步/映射导入导出；system 全局配置/生效/版本；messages 会话消息/OneBot 详情；sends 查询/只读复核/人工标记；logs 分页与 SSE；debug actions/invoke/upload/stream。`PATCH /api/endpoints/:id` 的 enabled 值即开关，无重复 toggle 接口。全局/端点 GET 使用脱敏的 schema 键值；偏好与调试历史保存在浏览器，不新增 preferences 后端 API。
+面板路由覆盖：overview 总览；client 登录/二维码/断连/重连/监管；endpoints 列表/编辑/开关/日志；chats 搜索/转发/同步；system 全局配置/生效/版本；messages 会话消息/OneBot 详情；sends 查询/只读复核/人工标记；logs 分页与 SSE；debug actions/invoke/upload/stream。`PATCH /api/endpoints/:id` 的 enabled 值即开关，无重复 toggle 接口。全局/端点 GET 使用脱敏的 schema 键值；偏好与调试历史保存在浏览器，不新增 preferences 后端 API。
 
 mock 的展示 DTO 尽量保持；必须变化的有 daemon 不可用时 account=unknown/pipeline=paused，headless 省略进程字段，真实群过滤用原生 ID，以及不可用 upstream storage 卡片省略。契约内注释逐项说明；C 接入时补齐 catalog 标签。上游返回未知状态时边界按已知领域降级显示，不导致网关停止。调试 stream 只在有页面时监听，保留最近300条、慢客户端报 dropped；send.updated/job.updated 经同一活动流及 send-status 通知展示进度，不提供 invoke-stream。
 
@@ -33,15 +33,28 @@ mock 的展示 DTO 尽量保持；必须变化的有 daemon 不可用时 account
 
 本地验证与剩余限制见 [verification.md](verification.md)。
 
-## 协调器决定（2026-11-28）
+## 签收决定（2026-11-30）
 
-上面开放问题中由协调器定稿的部分如下，各线按此实现；其余仍按原列表处理。
+开放问题 1–4 和契约审阅中发现的不一致已与用户对齐，各线按此实现；上面列表中的 1–4 以本节为准。
 
-1. **数字号算法（问题 1）**：`hash_salt` 默认为空字符串，初始化不生成随机盐，保证库丢失后能重建出同一个数；字段保留，导入导出照常携带。
+1. **数字号算法**：数字号**不保密，按设计可从原生 ID 算出**，便于管理；`hash_salt` 默认空字符串，初始化后只读。设计里“号码不可反推”的要求取消。
    - 用户/群：`h = sha1(utf8(salt + prefix + native))`，`prefix` 为 `u` / `g`；取 `h` 前 4 字节按大端读成 uint32 `v`；候选 `num = 10^9 + (v mod (2^31 − 1 − 10^9))`。
    - 消息：键为 `m + accountId + "\u0000" + messageId`，同样取 `v`，候选 `num = 1 + (v mod (2^31 − 2))`。
-   - 撞号时 `+1` 线性探测，越过上界回到下界；结果落库为准，正常路径只查库。
-2. **消息映射保留（问题 2）**：新行默认 30 天（1–365 可配）；旧行若迁移，按迁移时间起算 30 天。
-3. **原型数据迁移（问题 3）**：默认不迁移，solwind 用新库启动；是否需要导入原型的数字号由用户确认后再定（待签收）。
-4. **schema 与设计冲突的选项（问题 4）**：这些选项都是配置盘点时有意保留的可选项，默认值已符合设计，不删除；唯一改动是 `endpoints[].policy.rateLimit.onExceed` 默认值改为 `queue`（设计：超限排队而不是丢弃）。`targetScope=any` 因未映射的数字无法解析，实际等同 `mapped_only`，不另做拦截。
-5. **问题 5、6** 由 A2 / B2 实现前读上游源码核实，结论报协调器后补进本文件；**问题 7** 由 B1 与 D1 共同定 wire 细节；**问题 8** 由 D 线在各插件仓库核实；**问题 9** 按边界规范化处理，不新增拒绝条件。
+   - 撞号时 `+1` 线性探测，越过上界回到下界；结果落库为准，正常路径只查库。数字号 → 原生 ID 由映射表反查。
+2. **消息映射保留**：30 天（1–365 可配）。
+   - **不做映射导出导入**：盐为空后号码可重算，换机器直接拷贝数据目录（SQLite 文件），保留撞号探测结果和 30 天内的消息编号。删除 `exportIds/previewImport/importIds`、`/api/ids/*` 路由和设置里的“导出与导入映射”。
+3. **不迁移**：原型的数据库、配置和管理密码都不迁移，solwind 全新启动；迁移相关字段改为 NOT NULL，旧配置适配层（`config/legacy*.ts`）在接入新配置加载时删除。
+4. **发送超时**：到 `sendTimeoutMs` 仍无结果的发送一律返回 `status: "failed", retcode: 1504`，`message` 用平实文字说明当前状态，`data` 为 `SendPendingData`：
+   - `state: "inflight"`：上游已受理仍在处理（如 >25 MB 文件、原画视频在服务端重试），记录保持处理中并继续跟随上游任务状态；后端用 `wechat_get_send_status` 查询，不要重发。
+   - `state: "needs_review"`：结果确实未知，进入只读核对。
+   - 不使用 OneBot 的 `async` / retcode 1。`1503` 只表示账号未就绪/繁忙，`1500` 表示内部错误。
+5. **默认限制跟随上游**：`media.upload.maxBytes` 默认 0 = 跟随 agent-wechat 报告的各类型上限；`endpoints[].maxPayloadBytes` 默认 0 = 上传上限 ×1.4 + 64 KiB；`endpoints[].maxConnections` 默认 32（1–256）。这些项都在面板设置页可配。
+6. **schema 中与设计冲突的选项**保留为可选项、默认不开启；`rateLimit.onExceed` 默认 `queue`；限速 20/60/120 条/分、burst 5 为暂定值，P1 实测风控后再定。`targetScope=any` 实际等同 `mapped_only`，不另做拦截。
+7. **端点队列（outbox）**：每个端点只保留一个磁盘占用上限 `endpoints[].outbox.maxMB`（默认 1024 MB），不限条数、不按时间过期（删除 `maxPending`、`maxAgeSeconds`，配置键 148 → 146）。占满时默认丢最旧（`onFull=drop_oldest`），总览告警并计数；任何情况下都不停止 ACK 上游，一个后端离线不影响其他端点。
+8. **审阅修正**：
+   - 发给上游的幂等键为 `<endpoint_id>:<caller key>#n`，不同端点用同一 key 不会冲突。
+   - NativePort 补 `threads`、`syncContacts/syncGroups`、`cancelSend/cancelJob/retryJob`、`contactRequests`。
+   - 面板 API 增加 `POST /api/client/skip-to-latest`（游标过期后的恢复入口）和 `POST /api/sends/:id/cancel`；删除 logout、删除端点请求体里的 `confirm: true`，确认只在前端两步完成。
+   - `get_record` 的 `out_format` 可省略，默认用 `media.voice.transcodeFormat`。
+   - 面板 DTO 与配置键的命名差异（http-server ↔ httpServer、API ↔ Api、denylist ↔ blocklist）在面板边界显式映射，见 `panel-api.ts`。
+9. **问题 5、6** 由 A2 / B2 实现前读上游源码核实，结论报协调器后补进本文件；**问题 7** 由 B1 与 D1 共同定 wire 细节；**问题 8** 由 D 线在各插件仓库核实；**问题 9** 按边界规范化处理，不新增拒绝条件。

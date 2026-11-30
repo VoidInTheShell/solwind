@@ -42,7 +42,6 @@ function seedValues(e: Endpoint): Values {
     [ep("reportSelfMessage")]: e.reportSelf,
     [ep("heartbeatIntervalMs")]: e.heartbeatMs,
     [ep("role")]: e.role === "API" ? "Api" : e.role,
-    [ep("outbox.maxPending")]: e.outbox.limit,
     [ep("compat.identity")]: e.policy.identity,
     [ep("policy.inbound.privateEnabled")]: e.policy.privateChats,
     [ep("policy.inbound.groupMode")]: e.policy.groupMode === "denylist" ? "blocklist" : e.policy.groupMode,
