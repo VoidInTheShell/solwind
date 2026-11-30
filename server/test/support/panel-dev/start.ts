@@ -6,10 +6,13 @@
 //   SOLWIND_PANEL_URL=http://127.0.0.1:5181 npx vite  (in web/)
 //
 // Type a scenario on stdin to drive upstream-derived state (see HELP below).
+// Throttled latency: SOLWIND_PANEL_DELAY_MS=800 (or `delay 800` on stdin) holds every API
+// request except the SSE streams that long before forwarding it to the panel.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { startPanel } from '../../../src/panel/server.ts';
@@ -22,6 +25,7 @@ import type { SendIntentRow } from '../../../src/contract/store.ts';
 import { toSendDtos } from '../../../src/panel/dto-mapper.ts';
 
 const port = Number(process.env.SOLWIND_PANEL_PORT ?? 5181);
+let delayMs = Number(process.env.SOLWIND_PANEL_DELAY_MS ?? 0);
 const bootstrapToken = 'fixture_bootstrap_token_dev';
 const dir = mkdtempSync(join(tmpdir(), 'solwind-panel-dev-'));
 const now = () => new Date().toISOString();
@@ -177,7 +181,7 @@ const conversations: { native: string; forward: 'default' | 'on' | 'off'; last_i
 const metrics = (): Metrics => ({ inbound24h: 12, forwarded24h: 9, filtered24h: 3, outbound24h: 4, needsReview: needsReviewSends().length, failed24h: 0, idMap: { users: 31, groups: 2, messages: 12 }, storage: { dbMB: 1.2, mediaCacheMB: 0, mediaCacheLimitMB: 2048 }, lagEvents: 2 });
 
 const panel = await startPanel({
-  dataDir: dir, config, native, host: '127.0.0.1', port, bootstrapToken, recorder,
+  dataDir: dir, config, native, host: '127.0.0.1', port: 0, publicOrigin: `http://127.0.0.1:${port}`, bootstrapToken, recorder,
   webRoot: fileURLToPath(new URL('../../../../web/dist/', import.meta.url)),
   dispatcher: { invoke: async (req) => { await native.account(); return { status: 'ok', retcode: 0, data: { action: req.action, fixture: true }, message: '', wording: '', echo: null }; } },
   store: {
@@ -214,6 +218,17 @@ const panel = await startPanel({
   endpointRuntime: (id) => ({ state: config.getEndpoint(id)?.['endpoints[].enabled'] ? 'connected' : 'disabled', clients: 1, outbox: { pending: 0, bytes: 0 } }),
 });
 
+// Front proxy on the public port: the panel itself listens on an ephemeral port behind it.
+const proxy = createServer((req, res) => {
+  const forward = () => {
+    const up = request({ host: '127.0.0.1', port: panel.port, method: req.method, path: req.url, headers: req.headers }, (r) => { res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res); });
+    up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    req.pipe(up);
+  };
+  if (delayMs > 0 && req.url?.startsWith('/api/') && !req.url.includes('/stream')) setTimeout(forward, delayMs); else forward();
+});
+await new Promise<void>((ok) => proxy.listen(port, '127.0.0.1', ok));
+
 function publish() {
   panel.streams.state({ event: 'session', data: state.session });
   panel.streams.state({ event: 'daemon', data: state.daemon });
@@ -235,7 +250,8 @@ function loginStep(next: string) {
 
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
-  scan | approve | expire | cursor-expired | review | message | outbound | delivered | recall | log-off | sync-fail | log | activity | help`;
+  scan | approve | expire | cursor-expired | review | message | message-a | outbound | delivered | recall | log-off | sync-fail | log | activity
+  delay <ms> (API latency, 0 = off) | help`;
 const scenarios: Record<string, () => void> = {
   online: () => { setDaemon({ kind: 'ready' }); setSession({ kind: 'online' }); },
   first_run: () => { state.account = null; setSession({ kind: 'first_run', step: 'awaiting_scan' }); },
@@ -254,6 +270,7 @@ const scenarios: Record<string, () => void> = {
   'cursor-expired': () => { if (state.account) state.account.pipeline = 'cursor_expired'; publish(); },
   review: () => { const key = `k-review-${Date.now()}`; intent(key, 0, 'needs_review', 0, { failure_detail: '提交后连接中断，结果未知。' }); const s = needsReviewSends().find((x) => x.id.endsWith(key)); if (s) panel.streams.state({ event: 'send', data: s }); publish(); },
   message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message (pushed)'); },
+  'message-a': () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: `示例好友 A 的新消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message to 示例好友 A (pushed)'); },
   outbound: () => { liveSeq++; const id = `msg_fixture_live_out${liveSeq}`; add({ id, at: now(), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: `MaiBot 的实时回复 ${liveSeq}`, deliveries: [] }); senders.set(numOf(id), 'fixture'); panel.publishMessage(messages[messages.length - 1]); console.log(`added ${id} from endpoint MaiBot (pushed)`); },
   delivered: () => { const m = messages.findLast((x) => x.deliveries.some((d) => d.state === 'pending')); if (!m) return void console.log('no pending delivery'); m.deliveries = m.deliveries.map((d) => ({ ...d, state: 'delivered' })); panel.publishMessage(m); console.log(`${m.id} delivered (pushed)`); },
   recall: () => { const m = messages.findLast((x) => x.id.startsWith('msg_fixture_live') && x.kind !== 'M21'); if (!m) return void console.log('no live message to recall'); m.kind = 'M21'; m.recalledBy = m.sender?.id; panel.publishMessage(m); console.log(`recalled ${m.id} (pushed)`); },
@@ -273,11 +290,14 @@ const timer = setInterval(() => {
 
 for (let i = 0; i < 140; i++) panel.streams.log({ at: new Date(Date.now() - (140 - i) * 60000).toISOString(), level: (['info', 'warn', 'error', 'debug'] as const)[i % 4], source: 'pipeline', text: `fixture: 历史日志 #${i + 1}` });
 
-console.log(`panel API on http://127.0.0.1:${panel.port}  data dir ${dir}`);
+console.log(`panel API on http://127.0.0.1:${port}  data dir ${dir}${delayMs > 0 ? `  API delay ${delayMs} ms` : ''}`);
 console.log(`bootstrap token: ${bootstrapToken}`);
 console.log(HELP);
 const rl = createInterface({ input: process.stdin });
-rl.on('line', (line) => { const run = scenarios[line.trim()]; if (run) run(); else if (line.trim()) console.log(`unknown: ${line.trim()}\n${HELP}`); });
-const shutdown = async () => { clearInterval(timer); rl.close(); await panel.close(); rmSync(dir, { recursive: true, force: true }); process.exit(0); };
+rl.on('line', (line) => {
+  const d = /^delay\s+(\d+)$/.exec(line.trim());
+  if (d) { delayMs = Number(d[1]); console.log(`API delay ${delayMs} ms`); return; }
+  const run = scenarios[line.trim()]; if (run) run(); else if (line.trim()) console.log(`unknown: ${line.trim()}\n${HELP}`); });
+const shutdown = async () => { clearInterval(timer); rl.close(); proxy.close(); proxy.closeAllConnections(); await panel.close(); rmSync(dir, { recursive: true, force: true }); process.exit(0); };
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());

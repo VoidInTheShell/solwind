@@ -386,7 +386,45 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
   );
 }
 
-function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: LogPolicy | null; onBack: () => void }) {
+/** 一个会话（或“全部消息”）在某组筛选下已取到的消息；key 为该组筛选的 JSON。 */
+interface View {
+  key: string;
+  params: MessageQuery;
+  rows: Message[];
+  total: number;
+  pages: number;
+}
+/** 最近打开过的会话：切回时立即显示，后台再取最新一页（stale-while-revalidate）。 */
+type ViewCache = Map<string, View>;
+const CACHE_MAX = 10;
+function remember(cache: ViewCache, v: View) {
+  cache.delete(v.key);
+  cache.set(v.key, v);
+  for (const k of cache.keys()) {
+    if (cache.size <= CACHE_MAX) break;
+    cache.delete(k);
+  }
+}
+/** 推送来的新记录/更新并入一个视图：符合筛选的加入或替换，更新后不再符合的移除（如撤回后类型变了）。 */
+function absorb(v: View, incoming: Message[]): View {
+  const map = new Map(v.rows.map((m) => [m.id, m]));
+  let delta = 0;
+  for (const m of incoming) {
+    const had = map.has(m.id);
+    if (matches(m, v.params)) {
+      map.set(m.id, m);
+      if (!had) delta++;
+    } else if (had) {
+      map.delete(m.id);
+      delta--;
+    }
+  }
+  return { ...v, rows: [...map.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)), total: v.total + delta };
+}
+/** 超过这个时间还没取到新会话的第一页，才把旧会话换成“加载中”。 */
+const SLOW_MS = 300;
+
+function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; policy: LogPolicy | null; cache: ViewCache; onBack: () => void }) {
   const endpoints = useEndpoints();
   const [cat, setCat] = React.useState<FilterCategory | "all">("all");
   const [kind, setKind] = React.useState("all");
@@ -399,9 +437,8 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
   const [q, setQ] = React.useState("");
   const [query, setQuery] = React.useState("");
   const [open, setOpen] = React.useState<Message | null>(null);
-  const [rows, setRows] = React.useState<Message[]>([]);
-  const [total, setTotal] = React.useState<number | null>(null);
-  const [pages, setPages] = React.useState(1);
+  const [view, setViewState] = React.useState<View | null>(null);
+  const [slow, setSlow] = React.useState(false);
   const [error, setError] = React.useState<unknown>(null);
   const [older, setOlder] = React.useState(false);
   const [nonce, setNonce] = React.useState(0);
@@ -409,6 +446,23 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
   const scroller = React.useRef<HTMLDivElement>(null);
   const isAll = !chat;
   const enabled = policy?.enabled ?? false;
+
+  // 换会话：组件不重建（旧会话留在屏幕上直到新会话取到），筛选和视图状态回到默认，和打开一个新会话一样
+  const [shown, setShown] = React.useState(chat?.id);
+  if (shown !== chat?.id) {
+    setShown(chat?.id);
+    setCat("all");
+    setKind("all");
+    setDelivery("all");
+    setEndpoint("all");
+    setDirection("all");
+    setShowDelivery(true);
+    setFilters(false);
+    setLive(autoRefreshPref());
+    setQ("");
+    setQuery("");
+    setOpen(null);
+  }
 
   React.useEffect(() => {
     const t = setTimeout(() => setQuery(q), 300);
@@ -430,33 +484,71 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
     }),
     [chat?.id, cat, kind, delivery, endpoint, direction, query],
   );
+  const key = JSON.stringify(params);
   const fetchPage = React.useCallback((page: number) => api.get<Page<Message>>("/api/messages", { ...params, page } as Record<string, string | number | undefined>), [params]);
+  // 当前条件的第一页还没到：屏幕上仍是上一个视图
+  const loading = view?.key !== key;
 
-  // 条件变化：从最新一页重新取，停在底部
+  // 滚动在提交后、绘制前处理，不出现先在顶部再跳到底部的一帧
+  const viewRef = React.useRef(view);
+  const scrollNext = React.useRef<{ to: "bottom" } | { to: "keep"; fromBottom: number } | null>(null);
+  const atBottom = () => {
+    const el = scroller.current;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+  const setView = React.useCallback(
+    (v: View, scroll: "bottom" | "stick" | "none" = "stick") => {
+      if (scroll === "bottom" || (scroll === "stick" && atBottom())) scrollNext.current = { to: "bottom" };
+      viewRef.current = v;
+      remember(cache, v);
+      setViewState(v);
+    },
+    [cache],
+  );
+  React.useLayoutEffect(() => {
+    const el = scroller.current;
+    const s = scrollNext.current;
+    scrollNext.current = null;
+    if (!el || !s) return;
+    el.scrollTop = s.to === "bottom" ? el.scrollHeight : el.scrollHeight - s.fromBottom;
+  });
+
+  // 条件变化（换会话、改筛选）：有缓存先显示缓存并停在最新，再后台取最新一页；没有缓存就保留旧视图，取到后再换
+  const early = React.useRef(new Map<string, Message>());
   React.useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    setRows([]);
-    setTotal(null);
-    setPages(1);
     setError(null);
-    fetchPage(1).then(
-      (p) => {
-        if (!alive) return;
-        setRows((xs) => merge(xs, p.items)); // 加载期间推送进来的保留
-        setTotal(p.total);
-        requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
-      },
-      (e) => alive && setError(e),
-    );
+    setSlow(false);
+    early.current = new Map();
+    const hit = cache.get(key);
+    if (hit && viewRef.current?.key !== key) setView(hit, "bottom");
+    const timer = hit ? undefined : setTimeout(() => alive && setSlow(true), SLOW_MS);
+    fetchPage(1)
+      .then(
+        (p) => {
+          if (!alive) return;
+          const cur = viewRef.current;
+          if (cur?.key === key) setView({ ...absorb(cur, p.items), total: p.total });
+          else setView(absorb({ key, params, rows: merge([], p.items), total: p.total, pages: 1 }, [...early.current.values()]), "bottom");
+        },
+        (e) => alive && setError(e),
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        if (alive) setSlow(false);
+      });
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
-  }, [fetchPage, enabled, nonce]);
+    // params 与 key 一一对应
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, enabled, nonce, cache, setView, fetchPage]);
 
   // 实时：状态流推送新记录/更新的消息，立即并入；暂停时只冻结显示，进缓冲，继续时一次并入。
-  const rowsRef = React.useRef(rows);
-  rowsRef.current = rows;
+  const keyRef = React.useRef(key);
+  keyRef.current = key;
   const paramsRef = React.useRef(params);
   paramsRef.current = params;
   const liveRef = React.useRef(live);
@@ -466,29 +558,17 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
   React.useEffect(() => {
     buffer.current.clear();
     setPending(0);
-  }, [params]);
-  const apply = React.useCallback((incoming: Message[]) => {
-    if (incoming.length === 0) return;
-    const el = scroller.current;
-    const atBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    const map = new Map(rowsRef.current.map((m) => [m.id, m]));
-    let delta = 0;
-    for (const m of incoming) {
-      const had = map.has(m.id);
-      if (matches(m, paramsRef.current)) {
-        map.set(m.id, m);
-        if (!had) delta++;
-      } else if (had) {
-        map.delete(m.id); // 更新后不再符合筛选（如撤回后类型变了）
-        delta--;
-      }
-    }
-    const next = [...map.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-    rowsRef.current = next;
-    setRows(next);
-    if (delta) setTotal((n) => (n === null ? n : n + delta));
-    if (atBottom) requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
-  }, []);
+  }, [key]);
+  const apply = React.useCallback(
+    (incoming: Message[]) => {
+      if (incoming.length === 0) return;
+      const cur = viewRef.current;
+      if (cur?.key === keyRef.current) return setView(absorb(cur, incoming));
+      // 第一页还在路上：符合新条件的先记下，取到时一起并入（旧视图由页面级的缓存跟随更新）
+      for (const m of incoming) if (matches(m, paramsRef.current)) early.current.set(m.id, m);
+    },
+    [setView],
+  );
   const receive = React.useCallback(
     (incoming: Message[]) => {
       if (liveRef.current) return apply(incoming);
@@ -515,44 +595,49 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
     (manual: boolean) =>
       fetchPage(1).then(
         (p) => {
-          const known = new Map(rowsRef.current.map((m) => [m.id, JSON.stringify(m)]));
+          const cur = viewRef.current;
+          if (cur?.key !== keyRef.current) return; // 第一页还没到，由条件变化的那次请求负责
+          const known = new Map(cur.rows.map((m) => [m.id, JSON.stringify(m)]));
           const changed = p.items.filter((m) => known.get(m.id) !== JSON.stringify(m));
           if (manual || liveRef.current) {
             flush();
-            apply(changed);
-            setTotal(p.total);
+            const next = viewRef.current ?? cur;
+            setView({ ...absorb(next, changed), total: p.total });
           } else receive(changed);
         },
         () => {
           /* 已有数据不清空 */
         },
       ),
-    [fetchPage, apply, flush, receive],
+    [fetchPage, flush, receive, setView],
   );
+  const ready = view !== null && !loading;
   React.useEffect(() => {
-    if (!enabled || total === null) return;
+    if (!enabled || !ready) return;
     return onStreamReady(() => void refetch(false));
-  }, [enabled, total === null, refetch]);
+  }, [enabled, ready, refetch]);
 
   const loadOlder = () => {
+    const cur = viewRef.current;
+    if (!cur || cur.key !== key) return;
     setOlder(true);
     const el = scroller.current;
-    const before = el ? el.scrollHeight - el.scrollTop : 0;
-    fetchPage(pages + 1)
+    const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
+    fetchPage(cur.pages + 1)
       .then(
         (p) => {
-          setRows((xs) => merge(xs, p.items));
-          setTotal(p.total);
-          setPages((n) => n + 1);
-          requestAnimationFrame(() => {
-            if (el) el.scrollTop = el.scrollHeight - before;
-          });
+          const now = viewRef.current;
+          if (now?.key !== cur.key) return;
+          scrollNext.current = { to: "keep", fromBottom };
+          setView({ ...now, rows: merge(now.rows, p.items), total: p.total, pages: now.pages + 1 }, "none");
         },
         (e) => setError(e),
       )
       .finally(() => setOlder(false));
   };
 
+  const rows = view?.rows ?? [];
+  const total = view && !loading ? view.total : null;
   const title = isAll ? "全部消息" : chat.name;
   const t = chat ? threadKind(chat.kind) : null;
   const isGroup = chat?.kind === "T02" || chat?.kind === "T03";
@@ -673,11 +758,14 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
               去设置开启
             </a>
           </p>
-        ) : total === null ? (
-          error ? <LoadError error={error} onRetry={() => setNonce((n) => n + 1)} /> : <Loading />
+        ) : loading && error ? (
+          <LoadError error={error} onRetry={() => setNonce((n) => n + 1)} />
+        ) : !view || (loading && slow) ? (
+          <Loading />
         ) : (
-          <>
-            {rows.length < total && (
+          // 新会话的第一页到之前继续显示旧视图，稍候才淡一些（快的切换看不出变化）
+          <div className={cn(loading && "pointer-events-none opacity-60 transition-opacity delay-150")}>
+            {rows.length < view.total && (
               <div className="flex justify-center pb-2">
                 <Button variant="outline" size="sm" disabled={older} onClick={loadOlder}>
                   {older && <Loader2 className="animate-spin" />}
@@ -687,24 +775,24 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
             )}
             {rows.length === 0 && (
               <p className="py-16 text-center text-sm text-muted-foreground">
-                {cat !== "all" || kind !== "all" || delivery !== "all" || endpoint !== "all" || direction !== "all" || query ? "没有符合条件的消息。" : "还没有消息。"}
+                {view.params.category || view.params.kind || view.params.delivery || view.params.endpoint || view.params.direction || view.params.q ? "没有符合条件的消息。" : "还没有消息。"}
               </p>
             )}
             {rows.map((m) =>
               messageKind(m.kind).category === "system" ? (
                 <SystemLine key={m.id} m={m} onOpen={() => setOpen(m)} />
               ) : (
-                <Bubble key={m.id} m={m} showThread={isAll} showDelivery={showDelivery} onOpen={() => setOpen(m)} />
+                <Bubble key={m.id} m={m} showThread={!view.params.thread} showDelivery={showDelivery} onOpen={() => setOpen(m)} />
               ),
             )}
-          </>
+          </div>
         )}
         <div ref={end} />
       </div>
       <footer className="flex items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
         <span>
           显示 {fmtNum(rows.length)}
-          {total !== null && total > rows.length ? ` / ${fmtNum(total)}` : ""} 条{live ? " · 实时" : " · 已暂停"}
+          {view && view.total > rows.length ? ` / ${fmtNum(view.total)}` : ""} 条{live ? " · 实时" : " · 已暂停"}
         </span>
         <span className="flex items-center gap-1">
           <SendIcon className="size-3.5" />
@@ -723,6 +811,15 @@ export function MessagesPage() {
   const policy: LogPolicy | null = cfg.data
     ? { enabled: cfg.data.values["messageLog.enabled"], maxEntries: cfg.data.values["messageLog.maxEntries"], includeBody: cfg.data.values["messageLog.includeBody"] }
     : null;
+  // 最近打开过的会话（随本页存在）；不在屏幕上的也跟随状态流推送更新，切回时不必等重取
+  const [cache] = React.useState<ViewCache>(() => new Map());
+  React.useEffect(
+    () =>
+      onStreamMessage((m) => {
+        for (const v of cache.values()) cache.set(v.key, absorb(v, [m]));
+      }),
+    [cache],
+  );
   const all = useQuery(() => (policy?.enabled ? api.get<Page<Message>>("/api/messages", { page: 1, pageSize: 10 }) : Promise.resolve(null)), [policy?.enabled]);
   return (
     <div className="grid h-[calc(100dvh-6rem)] min-h-[32rem] gap-4 md:grid-cols-[18rem_minmax(0,1fr)]">
@@ -740,7 +837,7 @@ export function MessagesPage() {
         {cfg.error && !cfg.data ? (
           <LoadError error={cfg.error} onRetry={cfg.reload} className="h-full" />
         ) : (
-          <Conversation key={cur?.id ?? ALL} chat={cur} policy={policy} onBack={() => setMobileOpen(false)} />
+          <Conversation chat={cur} policy={policy} cache={cache} onBack={() => setMobileOpen(false)} />
         )}
       </section>
     </div>
