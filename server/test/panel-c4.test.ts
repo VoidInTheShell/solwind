@@ -73,9 +73,12 @@ test('state stream pushes recorded and updated message projections, honouring in
   const listed = (await (await fetch(base + '/api/messages', { headers: { Cookie: cookie } })).json()).items.find((m: Message) => m.id === 'fixture_push_1');
   assert.deepEqual(pushed, listed);
 
-  // An update of the same message (recall) is pushed again under the same id.
-  fake.control.updateMessage('fixture_push_1', { recall: { observedAt: new Date().toISOString() } });
-  await until(() => stream!.messages().some(m => m.id === 'fixture_push_1' && m.kind === 'M21'), 'recall update event');
+  // An update of the same message (recall) is pushed again under the same id: same bubble, original
+  // content kept, only marked recalled.
+  fake.control.updateMessage('fixture_push_1', { recall: { observedAt: new Date().toISOString() }, body: '[Message recalled]' });
+  await until(() => stream!.messages().some(m => m.id === 'fixture_push_1' && m.recalled === true), 'recall update event');
+  const recalledPush = stream.messages().filter(m => m.id === 'fixture_push_1').at(-1)!;
+  assert.equal(recalledPush.kind, 'M01'); assert.equal(recalledPush.body, 'Fixture pushed text'); assert.ok(recalledPush.recalledAt);
 
   // includeBody off: the pushed row never carries the body.
   await runtime.config.patchGlobal(runtime.config.revision, { 'messageLog.includeBody': false });

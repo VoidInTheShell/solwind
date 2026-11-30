@@ -2,7 +2,7 @@ import type { NativeContact, NativeGroup, NativeGroupMember, NativeMessage, Nati
 import type { HistoryPage, Message } from '../contract/panel-api.ts';
 import type { StorePort } from '../contract/store.ts';
 import { classifyPeerAndThread } from './dto-mapper.ts';
-import { projectNative } from './messages.ts';
+import { markRecalled, projectNative } from './messages.ts';
 
 const message = (item: NativeMessage | NativeTombstone): item is NativeMessage => !('deleted' in item);
 const thread = (item: NativeThread | NativeTombstone): item is NativeThread => !('deleted' in item);
@@ -64,7 +64,8 @@ export interface HistoryOptions {
 /**
  * Conversation history comes from agent-wechat (`/threads/{t}/messages`, newest first, opaque
  * cursors), not from the in-memory projection, so it survives restarts. Rows the projection also
- * holds keep the projection's view (names resolved at receive time, recall operator); everything
+ * holds keep the projection's view (names resolved at receive time, content stored before a recall,
+ * recall operator); everything
  * else is converted here with the same projection code.
  */
 export class PanelHistory {
@@ -81,7 +82,8 @@ export class PanelHistory {
     const own = await this.#names.own() ?? '';
     const rows = await Promise.all(natives.map(async m => {
       const projected = known.get(m.id);
-      if (projected) return m.recall && projected.kind !== 'M21' ? { ...projected, kind: 'M21' } : projected;
+      // A recall stub from upstream: show the content stored at receive time, marked recalled.
+      if (projected) return m.recall && !projected.recalled ? markRecalled(projected, { recalledAt: m.recall.recalledAt || m.recall.observedAt }) : projected;
       return projectNative(m, this.#o.store, this.#o.includeBody(), await this.#names.context(m), own);
     }));
     return this.#o.decorate(rows);

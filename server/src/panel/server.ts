@@ -8,7 +8,7 @@ import { isIP } from 'node:net';
 import type { NativePort } from '../contract/native.ts';
 import type { ActionDispatcher, PanelStorePort, StorePort } from '../contract/store.ts';
 import type { Chat, Endpoint, Metrics, Overview, LogLine, Page, PageQuery, EndpointKey, GlobalKey, ValuePatch, Message, Send } from '../contract/panel-api.ts';
-import { messageDeliveries, projectMedia } from './messages.ts';
+import { markRecalled, messageDeliveries, projectMedia } from './messages.ts';
 import { PanelHistory, messageFilter } from './history.ts';
 import type { SendStatusResult } from '../contract/onebot.ts';
 import type { ActionRequest } from '../contract/onebot.ts';
@@ -238,7 +238,10 @@ export async function startPanel(options: PanelOptions) {
       if (msg) {
         const id = decodeURIComponent(msg[1]), m = messages().find(m => m.id === id) ?? (config.getGlobal('messageLog.enabled') ? await history.one(id) : undefined); if (!m) fail('not_found',404);
         const fresh = await native.message(id).catch(() => undefined);
-        if (fresh) { m.body = config.getGlobal('messageLog.includeBody') ? fresh.body ?? '' : ''; if (fresh.recall) m.kind = 'M21'; const media = projectMedia(fresh); if (media) m.media = {...media,...(options.mediaLink ? {url:options.mediaLink(id,media.kind)}:{})}; }
+        // Refresh body/media from upstream, except after a recall: upstream then holds only a stub and
+        // the row keeps the content stored at receive time.
+        if (fresh?.recall) Object.assign(m,markRecalled(m,{recalledAt:fresh.recall.recalledAt || fresh.recall.observedAt}));
+        else if (fresh) { m.body = config.getGlobal('messageLog.includeBody') ? fresh.body ?? '' : ''; const media = projectMedia(fresh); if (media) m.media = {...media,...(options.mediaLink ? {url:options.mediaLink(id,media.kind)}:{})}; }
         return json(res,{message:m,onebot:config.getGlobal('messageLog.includeBody') ? store.panelMessageEvent(config.getGlobal('upstream.accountId'),id,u.searchParams.get('endpoint') ?? undefined):null});
       }
       if (path === '/api/sends') {

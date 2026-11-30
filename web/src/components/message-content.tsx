@@ -58,6 +58,12 @@ export function recaller(m: Message) {
   return m.sender && m.recalledBy === m.sender.id ? m.sender.card || m.sender.name : m.recalledBy;
 }
 
+/** 撤回标记的说明：谁、什么时候撤回的。 */
+export function recallNote(m: Message, fmt: (at: string) => string) {
+  const who = recaller(m);
+  return [who ? `${who} 撤回` : "已撤回", m.recalledAt ? fmt(m.recalledAt) : ""].filter(Boolean).join(" · ");
+}
+
 /** 后端给的是 “N B”：换成 KB/MB；其他写法原样显示。 */
 function fmtSize(v?: string) {
   const n = v && /^\d+ B$/.test(v) ? Number(v.slice(0, -2)) : NaN;
@@ -90,6 +96,9 @@ export function MessageContent({ m, compact, mediaUrl }: { m: Message; compact?:
   const url = m.media?.url ?? mediaUrl;
   const size = fmtSize(m.media?.size);
   const duration = fmtDuration(m.media?.duration);
+  // 撤回的消息保留收到时存下的内容；什么都没存（按设置不记录正文）时只说明这一点
+  if (m.recalled && !m.body && !m.media && !m.link && !m.location && !m.forward && !m.quote)
+    return <p className="text-xs text-muted-foreground italic">内容未保存</p>;
 
   switch (kind.render) {
     case "text":

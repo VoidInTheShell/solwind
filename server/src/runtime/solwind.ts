@@ -7,7 +7,7 @@ import { CONFIG } from '../../../web/src/lib/config-schema.ts';
 import { ConfigStore, buildEndpointConfig } from '../config/store.ts';
 import type { ConfigStoreOptions, EndpointFlatValues } from '../config/store.ts';
 import type { EndpointConfig, GatewayConfig, ObservableSnapshot } from '../contract/config.ts';
-import type { NativeAccount, NativeStatus } from '../contract/native.ts';
+import type { NativeAccount, NativeMessage, NativeStatus } from '../contract/native.ts';
 import type { StoreBinding, ActionDispatcher } from '../contract/store.ts';
 import type { Account, ClientState, Metrics, LogLine, Message } from '../contract/panel-api.ts';
 import { ContractStore } from '../store/contract-store.ts';
@@ -24,7 +24,7 @@ import { traceNativePort, UpstreamCallRecorder, DEBUG_ACTIONS } from '../panel/d
 import { startBundledNative } from './bundled-native.ts';
 import { atomicPrivate, readPrivate, privateDir } from './private-files.ts';
 import { MediaService } from '../media/service.ts';
-import { projectMessage, projectMedia } from '../panel/messages.ts';
+import { markRecalled, projectMessage, projectMedia, recallMarks } from '../panel/messages.ts';
 import { safeAvatar } from '../panel/avatar.ts';
 import { EndpointObserver, sanitize, oneBotLabel } from '../panel/runtime-observer.ts';
 
@@ -58,7 +58,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     const line: LogLine = { at: new Date().toISOString(), source, level, text };
     if (streams.log(line)) options.log?.(line);
   };
-  const messageRing = new Map<string,Message>();
+  // messageLog.persist=false: the panel projection and its stored upstream copies live in memory.
+  const messageRing = new Map<string,Message>(), storedRing = new Map<string,NativeMessage>();
   const deliveries = new Map<string, { config: EndpointConfig; delivery: Delivery; selfId: number; payloadLimit: number }>();
   let apply: NonNullable<ConfigStoreOptions['onApply']> = async () => {};
   let reschedulePoll = (_ms: number) => {};
@@ -87,8 +88,21 @@ export async function startSolwind(options: RuntimeOptions = {}) {
   /** Re-push a recorded panel row (delivery outcome changed, send intent settled). */
   const pushMessage = (native: string) => {
     if (!panel || !streams.stateSubscribers || !effective.messageLog.enabled) return;
-    const m = effective.messageLog.persist ? store.panelMessage(binding.accountId, native) : messageRing.get(native);
+    const m = panelRow(native);
     if (m) panel.publishMessage(m);
+  };
+  const panelRow = (native: string) => effective.messageLog.persist ? store.panelMessage(binding.accountId, native) : messageRing.get(native);
+  /** The upstream message as received, kept so a later recall cannot erase it (includeBody only). */
+  const storedMessage = (native: string) => !effective.messageLog.enabled ? undefined
+    : effective.messageLog.persist ? store.panelStoredMessage(binding.accountId, native) : storedRing.get(native);
+  /** Records a projection row; `stored` replaces the kept upstream copy, omitted keeps it. */
+  const recordRow = (row: Message, stored?: NativeMessage, moveToEnd = true) => {
+    const max = effective.messageLog.maxEntries;
+    if (effective.messageLog.persist) return store.recordPanelMessage(binding.accountId, row, max, stored);
+    if (moveToEnd) messageRing.delete(row.id);
+    messageRing.set(row.id, row);
+    if (stored) storedRing.set(row.id, stored);
+    while (messageRing.size > max) { const oldest = messageRing.keys().next().value!; messageRing.delete(oldest); storedRing.delete(oldest); }
   };
   // A send intent learns its message number when the dispatcher records the upstream result. If the
   // outgoing message.committed was projected first, re-push it so the panel shows its source.
@@ -138,6 +152,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     media.alwaysAllowedDirs = [join(root, 'debug-uploads')];
     const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version as string;
     const actions = new OneBotDispatcher({ version, native: traced, store, binding, media,
+      stored: id => { const message = storedMessage(id), row = message && panelRow(id); return message ? { message, recalledAt: row?.recalledAt, recalledBy: row?.recalledBy } : undefined; },
       endpoint: id => effective.endpoints.find(ep => ep.id === id)!, panelEndpoint: panelEndpoint(), sendTimeoutMs: upstream.sendTimeoutMs, requestTimeoutMs: upstream.requestTimeoutMs,
       config: () => effective });
     const dispatcher: ActionDispatcher = { async invoke(request, identity) {
@@ -243,7 +258,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       return update;
     };
     const reconcileDeliveries = async (next: GatewayConfig) => {
-      if (!isDeepStrictEqual(effective.messageLog,next.messageLog)) { store.configurePanelMessages(next.messageLog); messageRing.clear(); }
+      if (!isDeepStrictEqual(effective.messageLog,next.messageLog)) { store.configurePanelMessages(next.messageLog); messageRing.clear(); storedRing.clear(); }
       if (effective.upstream.statusIntervalMs !== next.upstream.statusIntervalMs) reschedulePoll(next.upstream.statusIntervalMs);
       effective = next;
       client.setTimeoutMs(next.upstream.requestTimeoutMs);
@@ -309,34 +324,29 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     const touched = new Map<string, Message>();
     const panelConverter: import('../contract/store.ts').EventConverter = {
       async prepare(event) {
-        // A recall still updates the disposable view if upstream has already removed the body.
-        if (effective.messageLog.enabled && event.kind === 'message.recalled') {
+        // A recall only marks the row: the content stored at receive time stays. The mark is applied
+        // before the upstream read, which may fail (410) once upstream has replaced the message.
+        const marks = event.kind === 'message.recalled' ? recallMarks(event.data, event.createdAt) : undefined;
+        if (effective.messageLog.enabled && marks && event.kind === 'message.recalled') {
           const id = event.data.messageId ?? store.findMessage(binding.accountId,{threadId:event.data.threadId,serverId:event.data.serverId})?.native;
-          const previous = id ? effective.messageLog.persist ? store.panelMessage(binding.accountId,id) : messageRing.get(id) : undefined;
-          if (previous) {
-            const recalled = {...previous,kind:'M21',...(typeof event.data.operatorId === 'string' ? {recalledBy:event.data.operatorId}:{})};
-            if (effective.messageLog.persist) store.recordPanelMessage(binding.accountId,recalled,effective.messageLog.maxEntries);
-            else messageRing.set(previous.id,recalled);
-            touched.set(recalled.id,recalled);
-          }
+          const previous = id ? panelRow(id) : undefined;
+          if (previous) { const recalled = markRecalled(previous, marks); recordRow(recalled, undefined, false); touched.set(recalled.id, recalled); }
         }
         const prepared = await converter.prepare(event);
         const m = prepared.message;
         if (effective.messageLog.enabled && m && (m.direction !== 'outgoing' || effective.messageLog.recordOutbound)) {
           try {
-            const assets = projectMedia(m) ? await native.media(m.id).catch(() => undefined) : undefined;
-            const projected = projectMessage(assets ? {...m,media:[...assets.items,...m.media]} : m,store,effective.messageLog.includeBody,prepared,binding.ownUsername);
-            const previous = effective.messageLog.persist ? store.panelMessage(m.accountId,m.id) : messageRing.get(m.id);
-            if (previous && (event.kind === 'message.recalled' || m.recall)) {
-              projected.thread = previous.thread; projected.sender = previous.sender;
-              projected.recalledBy = event.kind === 'message.recalled' && typeof event.data.operatorId === 'string' ? event.data.operatorId : previous.recalledBy;
+            const previous = panelRow(m.id);
+            if (previous && (marks || m.recall || previous.recalled)) {
+              // Upstream now holds a recall stub; keep the stored row and only add the marks.
+              const recalled = markRecalled(previous, { recalledAt: marks?.recalledAt || m.recall?.recalledAt || m.recall?.observedAt, recalledBy: marks?.recalledBy });
+              recordRow(recalled, undefined, false); touched.set(recalled.id, recalled);
+            } else {
+              const assets = projectMedia(m) ? await native.media(m.id).catch(() => undefined) : undefined;
+              const projected = projectMessage(assets ? {...m,media:[...assets.items,...m.media]} : m,store,effective.messageLog.includeBody,prepared,binding.ownUsername);
+              recordRow(projected, effective.messageLog.includeBody && !m.recall ? m : undefined);
+              touched.set(projected.id,projected);
             }
-            if (effective.messageLog.persist) store.recordPanelMessage(m.accountId,projected,effective.messageLog.maxEntries);
-            else {
-              messageRing.delete(m.id); messageRing.set(m.id,projected);
-              while (messageRing.size > effective.messageLog.maxEntries) messageRing.delete(messageRing.keys().next().value!);
-            }
-            touched.set(projected.id,projected);
           } catch { log('message_projection_failed','warn'); }
         }
         return prepared;

@@ -11,20 +11,33 @@ export interface ProjectionContext {
   contact?: NativeContact; group?: NativeGroup; member?: NativeGroupMember;
   /** Overrides the name derived from group/contact (history rows resolve the thread separately). */
   threadName?: string;
-  recalled?: boolean; recalledBy?: string; at?: string;
+  recalled?: boolean; recalledAt?: string; recalledBy?: string; at?: string;
+}
+/** Recall marks carried by a `message.recalled` event. */
+export function recallMarks(data: { recalledAt?: string; observedAt?: string; operatorId?: unknown }, fallbackAt: string): Pick<Message,'recalled'|'recalledAt'|'recalledBy'> {
+  return { recalled:true, recalledAt:data.recalledAt || data.observedAt || fallbackAt,
+    ...(typeof data.operatorId === 'string' && data.operatorId ? {recalledBy:data.operatorId}:{}) };
+}
+/** Marks a stored row as recalled; the stored content stays. Marks already known win over fallbacks. */
+export function markRecalled(row: Message, marks: Partial<Pick<Message,'recalledAt'|'recalledBy'>>): Message {
+  return { ...row, recalled:true, ...(marks.recalledAt || row.recalledAt ? {recalledAt:marks.recalledAt || row.recalledAt}:{}),
+    ...(marks.recalledBy || row.recalledBy ? {recalledBy:marks.recalledBy || row.recalledBy}:{}) };
 }
 export function projectMessage(m: NativeMessage, store: Pick<StorePort,'peer'|'message'>, includeBody: boolean, prepared?: PreparedInbound, ownUsername = ''): Message {
-  const recall = prepared?.event.kind === 'message.recalled' ? prepared.event.data : undefined;
-  return projectNative(m, store, includeBody, { contact:prepared?.contact, group:prepared?.group, member:prepared?.member,
-    recalled:prepared?.event.kind === 'message.recalled', at:prepared?.event.createdAt,
-    ...(typeof recall?.operatorId === 'string' && recall.operatorId ? {recalledBy:recall.operatorId}:{}) }, ownUsername);
+  const event = prepared?.event;
+  return projectNative(m, store, includeBody, { contact:prepared?.contact, group:prepared?.group, member:prepared?.member, at:event?.createdAt,
+    ...(event?.kind === 'message.recalled' ? recallMarks(event.data,event.createdAt) : {}) }, ownUsername);
 }
 export function projectNative(m: NativeMessage, store: Pick<StorePort,'peer'|'message'>, includeBody: boolean, ctx: ProjectionContext = {}, ownUsername = ''): Message {
   const thread = classifyPeerAndThread(m.threadId), group = thread.kind === 'T02' || thread.kind === 'T03';
   const sender = m.senderId;
   const senderName = ctx.member?.roomDisplayName || ctx.member?.displayName || ctx.contact?.displayName || ctx.contact?.nickname || ctx.member?.nickname || sender;
+  // Upstream replaces a recalled message's content with a stub: the row keeps its kind and is only
+  // marked; the content shown is whatever was stored before the recall (see runtime projection).
+  const recalled = !!m.recall || !!ctx.recalled;
+  if (m.recall) includeBody = false;
   const media = projectMedia(m);
-  const kind = m.recall || ctx.recalled ? 'M21' : m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
+  const kind = m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
   const threadName = ctx.threadName || ctx.group?.displayName || ctx.group?.name || (!group && ctx.contact?.username === m.threadId ? ctx.contact.displayName || ctx.contact.nickname : '') || m.threadId;
   return { id:m.id,num:store.message(m.accountId,m.id,{threadId:m.threadId,serverId:m.serverId}).num,
     at:m.createdAt ?? ctx.at ?? '',kind,
@@ -33,6 +46,8 @@ export function projectNative(m: NativeMessage, store: Pick<StorePort,'peer'|'me
     direction:m.direction === 'incoming' || m.direction === 'outgoing' ? m.direction:null,
     ...(m.mentions.state === 'known' ? {mentionsSelf:isMentioningSelf(m,ownUsername)}:{}),
     ...(media ? {media}:{}),
+    ...(recalled ? {recalled:true}:{}),
+    ...(recalled && (ctx.recalledAt || m.recall) ? {recalledAt:ctx.recalledAt || m.recall?.recalledAt || m.recall!.observedAt}:{}),
     ...(ctx.recalledBy ? {recalledBy:ctx.recalledBy}:{}),
     ...(includeBody && m.quote ? {quote:{name:m.quote.senderName || m.quote.senderId || '',text:m.quote.embeddedText ?? ''}}:{}),
     ...(includeBody && m.type === 49 && [19,40].includes(m.appMessageType ?? 0) && m.body ? {forward:{title:m.body.split('\n')[0],lines:m.body.split('\n').slice(1)}}:{}),

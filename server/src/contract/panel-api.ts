@@ -90,6 +90,12 @@ export interface Message {
   forward?: { title: string; lines: string[] };
   location?: { name: string; address: string; lat: number; lng: number };
   unsupported?: { type: string; app?: string };
+  /** Recalled in WeChat. The row keeps the content stored at receive time (body empty when
+   * messageLog.includeBody was off or nothing was stored); the panel only marks it. */
+  recalled?: boolean;
+  /** ISO time of the recall (upstream recalledAt, else when it was observed). */
+  recalledAt?: string;
+  /** Native ID of who recalled it (the sender, or a group admin). */
   recalledBy?: string;
   deliveries: Delivery[];
   /** Outgoing message sent through solwind: the OneBot endpoint (by its current name) or the

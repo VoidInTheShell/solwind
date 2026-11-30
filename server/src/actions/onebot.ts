@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { NativePort, NativeSendResponse, NativeOperation } from '../contract/native.ts';
+import type { NativePort, NativeSendResponse, NativeOperation, NativeMessage } from '../contract/native.ts';
+import { NativeError } from '../native/client.ts';
 import type { StorePort, PanelStorePort, StoreBinding, InvocationIdentity, ActionDispatcher, SendIntentRow } from '../contract/store.ts';
 import type { EndpointConfig, GatewayConfig } from '../contract/config.ts';
 import type { ActionRequest, ActionResponse, ActionName, CapabilityResult, SendPendingData, SendStatusResult } from '../contract/onebot.ts';
@@ -21,7 +22,12 @@ export interface DispatcherOptions {
   config?: () => GatewayConfig;
   media?: MediaService;
   sendTimeoutMs: number; requestTimeoutMs?: number; version?: string;
+  /** The copy of a message stored at receive time (panel projection, messageLog.includeBody) and the
+   * recall marks the projection knows. get_msg / history answer from it after a recall. */
+  stored?: (nativeId: string) => { message: NativeMessage; recalledAt?: string; recalledBy?: string } | undefined;
 }
+/** Recall details for the wechat extension of get_msg / history results. */
+interface RecallView { at?: string; by?: string }
 export class OneBotDispatcher implements ActionDispatcher {
   readonly rateLimiter = new SendRateLimiter();
   readonly converter: TextEventConverter;
@@ -47,6 +53,19 @@ export class OneBotDispatcher implements ActionDispatcher {
       const known = error instanceof MessageValidationError;
       return { status: 'failed', retcode: known ? error.retcode : 1500, data: error instanceof PendingSend ? error.data : null, message: known ? error.message : 'The gateway could not complete this action.', wording: known ? error.wording : 'internal_error', ...('echo' in request ? { echo: request.echo } : {}) };
     }
+  }
+  /** A recall stub from upstream → the copy stored at receive time when there is one, marked recalled. */
+  restore(message: NativeMessage): { message: NativeMessage; recall?: RecallView } {
+    if (!message.recall) return { message };
+    const stored = this.options.stored?.(message.id);
+    return { message: stored?.message ?? message, recall: { at: stored?.recalledAt || message.recall.recalledAt || message.recall.observedAt, by: stored?.recalledBy } };
+  }
+  async messageView({ message, recall }: { message: NativeMessage; recall?: RecallView }, endpoint: EndpointConfig) {
+    const prepared = await this.converter.prepareMessage(message, { kind: 'message.updated', createdAt: message.createdAt ?? new Date().toISOString(), cursor: '', data: { messageId: message.id, threadId: message.threadId } });
+    const view = this.options.store.transaction(() => this.converter.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat));
+    if (!recall) return view;
+    const at = recall.at ? Math.floor(Date.parse(recall.at) / 1000) : NaN;
+    return { ...view, wechat: { ...view.wechat, recalled: true, ...(Number.isFinite(at) ? { recalled_at: at } : {}), ...(recall.by ? { recalled_by: recall.by } : {}) } };
   }
   async execute(request: ActionRequest, endpoint: EndpointConfig): Promise<unknown> {
     const { native, store, binding } = this.options;
@@ -121,8 +140,7 @@ export class OneBotDispatcher implements ActionDispatcher {
           for (const item of page.items) {
             if (!('threadId' in item)) continue;
             if (!found) { if (item.id === anchor!.native) found = true; continue; }
-            const prepared = await this.converter.prepareMessage(item, { kind: 'message.updated', createdAt: item.createdAt ?? new Date().toISOString(), cursor: '', data: { messageId: item.id, threadId: thread } });
-            messages.push(store.transaction(() => this.converter.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat)));
+            messages.push(await this.messageView(this.restore(item), endpoint));
             if (messages.length >= count) break;
           }
         } while (cursor && messages.length < count);
@@ -139,9 +157,15 @@ export class OneBotDispatcher implements ActionDispatcher {
       case 'get_msg': {
         const row = store.nativeMessage(parseOneBotId(request.params.message_id));
         if (!row) fail('unknown_id', 'Message does not exist or has expired.');
-        const message = await native.message(row.native);
-        const prepared = await this.converter.prepareMessage(message, { kind: 'message.updated', createdAt: message.createdAt ?? new Date().toISOString(), cursor: '', data: { messageId: message.id, threadId: message.threadId } });
-        return store.transaction(() => this.converter.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat));
+        let message: NativeMessage;
+        try { message = await native.message(row.native); }
+        catch (error) {
+          // Upstream refuses a recalled message (410 message_recalled); answer from the stored copy.
+          const stored = error instanceof NativeError && error.code === 'message_recalled' ? this.options.stored?.(row.native) : undefined;
+          if (!stored) throw error;
+          return this.messageView({ message: stored.message, recall: { at: stored.recalledAt, by: stored.recalledBy } }, endpoint);
+        }
+        return this.messageView(this.restore(message), endpoint);
       }
       case 'wechat_resolve_id': {
         const p = request.params;

@@ -158,3 +158,15 @@ test('own explicit card ID succeeds and group recall uses a supplied operator an
   assert.equal(h.dispatcher.converter.convert(prepared, h.ep)[0].operator_id, self);
   h.ep.policy.inbound.groupMode = 'none'; assert.deepEqual(h.dispatcher.converter.convert(prepared, h.ep), []);
 });
+
+test('a recall notice is still produced when upstream no longer returns the original message', async t => {
+  const h = await setup(t);
+  // Mapped earlier, but the upstream message read now fails (e.g. 410 message_recalled / gone).
+  const mapped = h.store.message(binding.accountId, 'fixture_gone', { threadId: fixtureGroupId });
+  const event: KnownNativeEvent<'message.recalled'> = { kind: 'message.recalled', cursor: '5', createdAt: '2026-01-01T00:00:00Z', data: { messageId: 'fixture_gone', threadId: fixtureGroupId, serverId: '124', observedAt: '', origin: 'live', operatorId: fixturePeerId } };
+  const prepared = await h.dispatcher.converter.prepare(event);
+  const [notice] = h.dispatcher.converter.convert(prepared, h.ep);
+  assert.equal(notice?.notice_type, 'group_recall');
+  assert.equal(notice?.message_id, mapped.num);
+  assert.equal(notice?.operator_id, h.store.peer('user', fixturePeerId).num);
+});

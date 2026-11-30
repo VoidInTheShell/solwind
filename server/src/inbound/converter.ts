@@ -20,7 +20,11 @@ export class TextEventConverter implements EventConverter {
     if (event.kind === 'message.recalled') {
       const recalled = this.store.findMessage(this.binding.accountId, event.data.messageId ? { native: event.data.messageId } : { threadId: event.data.threadId, serverId: event.data.serverId });
       if (!recalled) return { event };
-      return { event, recalled, message: await this.native.message(recalled.native) };
+      // Upstream may answer 410 message_recalled for the original; the notice must not depend on it.
+      const original = await this.native.message(recalled.native).catch(() => undefined);
+      const operator = typeof event.data.operatorId === 'string' && event.data.operatorId ? event.data.operatorId : null;
+      return { event, recalled, message: original ?? ({ id: recalled.native, threadId: event.data.threadId || recalled.thread_id,
+        serverId: event.data.serverId, senderId: operator, direction: 'incoming' } as unknown as NativeMessage) };
     }
     if (event.kind !== 'message.committed' && event.kind !== 'message.updated') return { event };
     return this.prepareMessage(await this.native.message(event.data.messageId), event);

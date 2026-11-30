@@ -7,7 +7,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CopyText, KV, LoadError, Loading, Mono, StateBadge, fmtNum, fmtTime } from "@/components/common";
-import { MessageContent, recaller } from "@/components/message-content";
+import { MessageContent, recallNote, recaller } from "@/components/message-content";
 import { Avatar } from "@/components/badges";
 import { FILTER_CATEGORY_LABEL, MESSAGE_KINDS, ROLE_LABEL, mediaPlaceholders, messageKind, peerKind, threadKind, type FilterCategory } from "@/lib/catalog";
 import type { Chat, ConfigSnapshot, HistoryPage, Message, MessageQuery, OneBotEvent, Page } from "@/lib/types";
@@ -142,6 +142,7 @@ function Detail({ base, policy, onClose }: { base: Message | null; policy: LogPo
                   ["发送者", m.sender ? <>{m.sender.card || m.sender.name} <span className="text-muted-foreground">· {peerKind(m.sender.peer).name}{m.sender.role ? ` · ${ROLE_LABEL[m.sender.role] ?? m.sender.role}` : ""}</span></> : "系统"],
                   ...(m.sender ? ([["发送者 ID", <CopyText value={m.sender.id} />], ["OneBot 用户号", <CopyText value={String(m.sender.num)} />]] as [React.ReactNode, React.ReactNode][]) : []),
                   ...(m.source ? ([["来源", m.source.kind === "panel" ? m.source.name : `${m.source.name}（OneBot 端点）`]] as [React.ReactNode, React.ReactNode][]) : []),
+                  ...(m.recalled ? ([["撤回", recallNote(m, (at) => fmtTime(at, true))]] as [React.ReactNode, React.ReactNode][]) : []),
                   ["消息 ID", <CopyText value={m.id} />],
                   ["OneBot 消息号", <CopyText value={String(m.num)} />],
                   ...(MEDIA_RENDERS.has(kind.render) || links.length
@@ -353,6 +354,12 @@ const Bubble = React.memo(function Bubble({ m, showThread, showDelivery, onOpen 
           <span className="font-mono tabular">{fmtTime(m.at)}</span>
           {k.render !== "text" && <span className="rounded border px-1 text-[10.5px]">{k.name}</span>}
           {m.mentionsSelf && <span className="rounded bg-primary/10 px-1 text-[10.5px] text-primary">@我</span>}
+          {m.recalled && (
+            <span className="rounded border px-1 text-[10.5px]" title={recallNote(m, (at) => fmtTime(at, true))}>
+              已撤回
+            </span>
+          )}
+          {m.recalled && (recaller(m) || m.recalledAt) && <span>{recallNote(m, (at) => fmtTime(at))}</span>}
           {m.source && <span>{m.source.kind === "panel" ? m.source.name : `来自 ${m.source.name}`}</span>}
         </div>
         <button

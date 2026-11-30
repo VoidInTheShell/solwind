@@ -67,12 +67,13 @@ test('panel send routes reconcile uncertain 1504, review without resend, and def
   const recalled = fake.control.updateMessage('fixture_projection_2',{recall:{observedAt:new Date().toISOString()},body:'Fixture recalled'});
   await runtime.intake.accept({cursor:'105',kind:'message.recalled',createdAt:new Date().toISOString(),data:{messageId:recalled.data.messageId,threadId:fixturePeerId,serverId:'18446744073709551001',observedAt:new Date().toISOString(),origin:'live',operatorId:'wxid_fixture_operator'}});
   const recalledView = await (await request('/api/messages/fixture_projection_2')).json();
-  assert.equal(recalledView.message.kind,'M21'); assert.equal(recalledView.message.recalledBy,'wxid_fixture_operator');
+  assert.equal(recalledView.message.kind,'M01'); assert.equal(recalledView.message.recalled,true); assert.equal(recalledView.message.recalledBy,'wxid_fixture_operator');
   fake.control.fault({method:'GET',path:'/messages/fixture_projection_2',status:410,times:1});
   await runtime.intake.accept({cursor:'106',kind:'message.recalled',createdAt:new Date().toISOString(),data:{messageId:'fixture_projection_2',threadId:fixturePeerId,serverId:'18446744073709551001',observedAt:new Date().toISOString(),origin:'live',operatorId:'wxid_fixture_other_operator'}});
   assert.equal((await (await request('/api/messages/fixture_projection_2')).json()).message.recalledBy,'wxid_fixture_other_operator');
   const messages = await (await request('/api/messages')).json(); assert.equal(messages.total,2); assert.equal(messages.items[0].body,'');
-  assert.equal((await (await request('/api/messages?category=chat&direction=incoming&q=fixture_projection')).json()).total,1);
+  // The recalled row keeps its chat kind (G1), so both projected rows are chat.
+  assert.equal((await (await request('/api/messages?category=chat&direction=incoming&q=fixture_projection')).json()).total,2);
   assert.equal((await (await request('/api/messages?endpoint=missing')).json()).total,0);
   assert.equal((await (await request('/api/messages?thread=missing')).json()).total,0);
   assert.equal((await request('/api/messages/missing')).status,404);

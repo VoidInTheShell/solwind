@@ -1737,11 +1737,11 @@ export const CONFIG: ConfigItem[] = [
   "group": "消息日志",
   "scope": "global",
   "type": "bool",
-  "default": false,
+  "default": true,
   "apply": "hot",
   "secret": false,
   "required": false,
-  "why": "落盘便于重启后排障，但会把聊天正文写入磁盘。",
+  "why": "默认开启：收到的消息正文和媒体引用保存在本地数据库，条数受“消息日志保留条数”限制；微信里撤回的消息在面板里仍显示原内容并标“已撤回”，重启后也不丢。关闭“记录消息正文”时不保存正文。关闭落盘则只存在内存里，重启后丢失。",
   "phase": "P2"
  },
  {

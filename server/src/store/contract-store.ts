@@ -6,7 +6,7 @@ import {
 import { dirname, join, parse, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { NativeEvent } from '../contract/native.ts';
+import type { NativeEvent, NativeMessage } from '../contract/native.ts';
 import type {
   CursorRow, DeliveryRow, EndpointLogRow, EventPostAttemptRow,
   IdMapRow, InboundDelivery, MessageMapRow, OutboxRow,
@@ -14,6 +14,10 @@ import type {
   StorePageQuery, StorePort, AccountStatsStorePort,
 } from '../contract/store.ts';
 
+/** panel_messages.projection holds the panel row plus, under this key, the stored upstream message. */
+const STORED = '$stored';
+type PanelRow = import('../contract/panel-api.ts').Message & { [STORED]?: NativeMessage };
+const withoutStored = ({ [STORED]: _stored, ...message }: PanelRow): import('../contract/panel-api.ts').Message => message;
 const SCHEMA_SQL = readFileSync(new URL('../contract/schema.sql', import.meta.url), 'utf8');
 const MESSAGE_STATS_SQL = /CREATE TABLE message_stats \([^;]*;/.exec(SCHEMA_SQL)![0];
 const HOUR_MS = 3_600_000;
@@ -1421,7 +1425,7 @@ export class ContractStore implements StorePort, PanelStorePort, AccountStatsSto
         if (!policy.recordOutbound && message.direction === 'outgoing') {
           db.prepare('DELETE FROM panel_messages WHERE account_id=? AND native=?').run(row.account_id!,row.native!);
         } else if (!policy.includeBody) {
-          const { link, quote, forward, location, ...metadata } = message;
+          const { link, quote, forward, location, [STORED]: _stored, ...metadata } = message as PanelRow;
           db.prepare('UPDATE panel_messages SET projection=? WHERE account_id=? AND native=?')
             .run(JSON.stringify({...metadata,body:''}),row.account_id!,row.native!);
         }
@@ -1431,12 +1435,19 @@ export class ContractStore implements StorePort, PanelStorePort, AccountStatsSto
     });
   }
 
-  recordPanelMessage(accountId: string, message: import('../contract/panel-api.ts').Message, maxEntries: number): void {
+  /**
+   * Records a panel projection row. `stored` is the upstream message as received (body, media
+   * references), kept with the row so a later recall cannot erase the content; it lives and is
+   * evicted with the row (messageLog.maxEntries). Omitted → the copy already stored is kept.
+   */
+  recordPanelMessage(accountId: string, message: import('../contract/panel-api.ts').Message, maxEntries: number, stored?: NativeMessage): void {
     this.transaction(() => {
       const db = this.#dbOrThrow();
+      const kept = stored ?? this.#panelRow(accountId, message.id)?.[STORED];
+      const row: PanelRow = { ...message, ...(kept ? { [STORED]: kept } : {}) };
       db.prepare(`INSERT INTO panel_messages(account_id,native,at,projection) VALUES (?,?,?,?)
         ON CONFLICT(account_id,native) DO UPDATE SET at=excluded.at,projection=excluded.projection`)
-        .run(accountId, message.id, message.at, JSON.stringify(message));
+        .run(accountId, message.id, message.at, JSON.stringify(row));
       db.prepare(`DELETE FROM panel_messages WHERE rowid NOT IN
         (SELECT rowid FROM panel_messages ORDER BY at DESC,rowid DESC LIMIT ?)`).run(maxEntries);
     });
@@ -1444,12 +1455,22 @@ export class ContractStore implements StorePort, PanelStorePort, AccountStatsSto
 
   panelMessages(accountId: string): import('../contract/panel-api.ts').Message[] {
     return this.#dbOrThrow().prepare('SELECT projection FROM panel_messages WHERE account_id=? ORDER BY at DESC,rowid DESC')
-      .all(accountId).map(row => JSON.parse(row.projection as string) as import('../contract/panel-api.ts').Message);
+      .all(accountId).map(row => withoutStored(JSON.parse(row.projection as string) as PanelRow));
   }
 
   panelMessage(accountId: string, native: string): import('../contract/panel-api.ts').Message | undefined {
+    const row = this.#panelRow(accountId, native);
+    return row ? withoutStored(row) : undefined;
+  }
+
+  /** The upstream message stored with a panel row at receive time (see recordPanelMessage). */
+  panelStoredMessage(accountId: string, native: string): NativeMessage | undefined {
+    return this.#panelRow(accountId, native)?.[STORED];
+  }
+
+  #panelRow(accountId: string, native: string): PanelRow | undefined {
     const row = this.#dbOrThrow().prepare('SELECT projection FROM panel_messages WHERE account_id=? AND native=?').get(accountId,native);
-    return row ? JSON.parse(row.projection as string) as import('../contract/panel-api.ts').Message : undefined;
+    return row ? JSON.parse(row.projection as string) as PanelRow : undefined;
   }
 
   panelMessageEvent(accountId: string, native: string, endpointId?: string): import('../contract/onebot.ts').OneBotEvent | null {

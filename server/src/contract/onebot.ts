@@ -14,6 +14,13 @@ export interface WechatExtension {
   server_id?: string | null;
   thread_id?: string;
   role_known?: boolean;
+  /** get_msg / history: the message was recalled in WeChat. The content is the copy solwind stored
+   * at receive time (recall notices friend_recall / group_recall are pushed as before). */
+  recalled?: boolean;
+  /** Unix seconds of the recall, when known. */
+  recalled_at?: number;
+  /** Native ID of who recalled it, when known. */
+  recalled_by?: string;
   [key: string]: unknown;
 }
 type Segment<T extends string, D> = { type: T; data: D };
