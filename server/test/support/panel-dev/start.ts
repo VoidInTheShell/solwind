@@ -214,7 +214,7 @@ function loginStep(next: string) {
 
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
-  scan | approve | expire | cursor-expired | review | message | log-off | sync-fail | log | activity | help`;
+  scan | approve | expire | cursor-expired | review | message | recall | log-off | sync-fail | log | activity | help`;
 const scenarios: Record<string, () => void> = {
   online: () => { setDaemon({ kind: 'ready' }); setSession({ kind: 'online' }); },
   first_run: () => { state.account = null; setSession({ kind: 'first_run', step: 'awaiting_scan' }); },
@@ -232,7 +232,8 @@ const scenarios: Record<string, () => void> = {
   expire: () => loginStep('expired'),
   'cursor-expired': () => { if (state.account) state.account.pipeline = 'cursor_expired'; publish(); },
   review: () => { const key = `k-review-${Date.now()}`; intent(key, 0, 'needs_review', 0, { failure_detail: '提交后连接中断，结果未知。' }); const s = needsReviewSends().find((x) => x.id.endsWith(key)); if (s) panel.streams.state({ event: 'send', data: s }); publish(); },
-  message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); console.log('added message'); },
+  message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message (pushed)'); },
+  recall: () => { const m = messages.findLast((x) => x.id.startsWith('msg_fixture_live') && x.kind !== 'M21'); if (!m) return void console.log('no live message to recall'); m.kind = 'M21'; m.recalledBy = m.sender?.id; panel.publishMessage(m); console.log(`recalled ${m.id} (pushed)`); },
   'log-off': () => void config.patchGlobal(config.snapshot().revision, { 'messageLog.enabled': false }).then(() => console.log('messageLog.enabled=false')),
   'sync-fail': () => { syncFails = !syncFails; console.log(`next group sync fails: ${syncFails}`); },
   log: () => panel.streams.log({ at: now(), level: 'warn', source: 'manager', text: 'fixture: manual log line' }),

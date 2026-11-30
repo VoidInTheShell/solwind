@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowDownToLine, ChevronLeft, Filter, Loader2, Pause, Play, Search, Send as SendIcon, Truck } from "lucide-react";
+import { ArrowDownToLine, ChevronLeft, Filter, Loader2, Pause, Play, RefreshCw, Search, Send as SendIcon, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -12,7 +12,7 @@ import { Avatar } from "@/components/badges";
 import { FILTER_CATEGORY_LABEL, MESSAGE_KINDS, ROLE_LABEL, mediaPlaceholders, messageKind, peerKind, threadKind, type FilterCategory } from "@/lib/catalog";
 import type { Chat, ConfigSnapshot, Message, MessageQuery, OneBotEvent, Page } from "@/lib/types";
 import { api, seg, useQuery } from "@/lib/api";
-import { useAccount, useEndpoints } from "@/lib/session";
+import { onStreamMessage, onStreamReady, useAccount, useEndpoints } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 /** 端点名：取状态流里的端点列表，找不到（已删除）就显示原 id。 */
@@ -29,8 +29,6 @@ interface LogPolicy {
 }
 
 const PAGE = 50 as const;
-/** 消息没有推送流：自动刷新时定期重取最新一页。 */
-const POLL_MS = 5000;
 const SETTINGS_HREF = "#/system?cat=data&sec=message-log";
 
 /** 界面偏好只存在浏览器（同设置页的 solwind.preferences）。 */
@@ -41,6 +39,20 @@ function autoRefreshPref(): boolean {
   } catch {
     return true;
   }
+}
+
+/** 与 GET /api/messages 的筛选一致，用于判断推送来的消息是否进当前列表。 */
+function matches(m: Message, p: MessageQuery) {
+  const category = m.kind === "M99" ? "unsupported" : ["M12", "M17", "M18", "M19", "M20", "M21"].includes(m.kind) ? "system" : "chat";
+  const q = p.q?.toLowerCase();
+  return (
+    (!p.thread || m.thread.id === p.thread) &&
+    (!p.kind || m.kind === p.kind) &&
+    (!p.direction || m.direction === p.direction) &&
+    (!p.category || category === p.category) &&
+    ((!p.endpoint && !p.delivery) || m.deliveries.some((d) => (!p.endpoint || d.endpoint === p.endpoint) && (!p.delivery || d.state === p.delivery))) &&
+    (!q || [m.id, m.num, m.body, m.thread.id, m.thread.name, m.sender?.name].some((v) => String(v ?? "").toLowerCase().includes(q)))
+  );
 }
 
 /** 按时间正序合并，同 id 以新取到的为准（投递状态会变）。 */
@@ -427,7 +439,7 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
     fetchPage(1).then(
       (p) => {
         if (!alive) return;
-        setRows(merge([], p.items));
+        setRows((xs) => merge(xs, p.items)); // 加载期间推送进来的保留
         setTotal(p.total);
         requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
       },
@@ -438,25 +450,85 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
     };
   }, [fetchPage, enabled, nonce]);
 
-  // 自动刷新：重取最新一页并合并；在底部附近时跟到最新
+  // 实时：状态流推送新记录/更新的消息，立即并入；暂停时只冻结显示，进缓冲，继续时一次并入。
+  const rowsRef = React.useRef(rows);
+  rowsRef.current = rows;
+  const paramsRef = React.useRef(params);
+  paramsRef.current = params;
+  const liveRef = React.useRef(live);
+  liveRef.current = live;
+  const buffer = React.useRef(new Map<string, Message>());
+  const [pending, setPending] = React.useState(0);
   React.useEffect(() => {
-    if (!enabled || !live || total === null) return;
-    const t = setInterval(() => {
+    buffer.current.clear();
+    setPending(0);
+  }, [params]);
+  const apply = React.useCallback((incoming: Message[]) => {
+    if (incoming.length === 0) return;
+    const el = scroller.current;
+    const atBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const map = new Map(rowsRef.current.map((m) => [m.id, m]));
+    let delta = 0;
+    for (const m of incoming) {
+      const had = map.has(m.id);
+      if (matches(m, paramsRef.current)) {
+        map.set(m.id, m);
+        if (!had) delta++;
+      } else if (had) {
+        map.delete(m.id); // 更新后不再符合筛选（如撤回后类型变了）
+        delta--;
+      }
+    }
+    const next = [...map.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+    rowsRef.current = next;
+    setRows(next);
+    if (delta) setTotal((n) => (n === null ? n : n + delta));
+    if (atBottom) requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+  }, []);
+  const receive = React.useCallback(
+    (incoming: Message[]) => {
+      if (liveRef.current) return apply(incoming);
+      for (const m of incoming) buffer.current.set(m.id, m);
+      setPending(buffer.current.size);
+    },
+    [apply],
+  );
+  const flush = React.useCallback(() => {
+    const items = [...buffer.current.values()];
+    buffer.current.clear();
+    setPending(0);
+    apply(items);
+  }, [apply]);
+  React.useEffect(() => {
+    if (live) flush();
+  }, [live, flush]);
+  React.useEffect(() => {
+    if (!enabled) return;
+    return onStreamMessage((m) => receive([m]));
+  }, [enabled, receive]);
+  // 重取最新一页：手动刷新，以及状态流（重新）连上时补断线期间的消息
+  const refetch = React.useCallback(
+    (manual: boolean) =>
       fetchPage(1).then(
         (p) => {
-          const el = scroller.current;
-          const atBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          setRows((xs) => merge(xs, p.items));
-          setTotal(p.total);
-          if (atBottom) requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+          const known = new Map(rowsRef.current.map((m) => [m.id, JSON.stringify(m)]));
+          const changed = p.items.filter((m) => known.get(m.id) !== JSON.stringify(m));
+          if (manual || liveRef.current) {
+            flush();
+            apply(changed);
+            setTotal(p.total);
+          } else receive(changed);
         },
         () => {
-          /* 下次再试；已有数据不清空 */
+          /* 已有数据不清空 */
         },
-      );
-    }, POLL_MS);
-    return () => clearInterval(t);
-  }, [fetchPage, enabled, live, total === null]);
+      ),
+    [fetchPage, apply, flush, receive],
+  );
+  React.useEffect(() => {
+    if (!enabled || total === null) return;
+    return onStreamReady(() => void refetch(false));
+  }, [enabled, total === null, refetch]);
 
   const loadOlder = () => {
     setOlder(true);
@@ -519,8 +591,12 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
             <Truck />
             投递
           </ToolButton>
-          <ToolButton label={live ? "暂停自动刷新" : "恢复自动刷新"} active={!live} onClick={() => setLive(!live)}>
+          <ToolButton label={live ? "暂停" : "继续"} active={!live} onClick={() => setLive(!live)}>
             {live ? <Pause /> : <Play />}
+            {!live && pending > 0 && <span className="rounded bg-primary/15 px-1.5 text-[11px] tabular">+{pending}</span>}
+          </ToolButton>
+          <ToolButton label="刷新" onClick={() => void refetch(true)}>
+            <RefreshCw />
           </ToolButton>
           <ToolButton label="跳到最新" onClick={() => end.current?.scrollIntoView({ behavior: "smooth", block: "end" })}>
             <ArrowDownToLine />
@@ -624,7 +700,7 @@ function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: Log
       <footer className="flex items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
         <span>
           显示 {fmtNum(rows.length)}
-          {total !== null && total > rows.length ? ` / ${fmtNum(total)}` : ""} 条{live ? " · 自动刷新中" : " · 已暂停刷新"}
+          {total !== null && total > rows.length ? ` / ${fmtNum(total)}` : ""} 条{live ? " · 实时" : " · 已暂停"}
         </span>
         <span className="flex items-center gap-1">
           <SendIcon className="size-3.5" />

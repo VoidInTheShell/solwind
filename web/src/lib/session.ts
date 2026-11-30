@@ -5,7 +5,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { api, errorText } from "@/lib/api";
 import { openStream, type StreamStatus } from "@/lib/sse";
-import type { Account, ClientState, Daemon, Endpoint, LoginAttempt, Metrics, Overview, Send, Session, SignOutReason } from "@/lib/types";
+import type { Account, ClientState, Daemon, Endpoint, LoginAttempt, Message, Metrics, Overview, Send, Session, SignOutReason } from "@/lib/types";
 
 export type { LoginStep, Session, SignOutReason, Daemon } from "@/lib/types";
 
@@ -71,6 +71,19 @@ export const applyEndpointConfig = (e: Endpoint) =>
   });
 export const removeEndpoint = (id: string) => patchOverview((o) => ({ ...o, endpoints: o.endpoints.filter((x) => x.id !== id) }));
 
+// —— 消息推送（状态流的 message 事件） ——
+// 消息页订阅新记录/更新的消息；ready（含重连后）通知它重取最新一页，断线期间漏掉的不靠推送补。
+const messageSubs = new Set<(m: Message) => void>();
+const readySubs = new Set<() => void>();
+export function onStreamMessage(fn: (m: Message) => void) {
+  messageSubs.add(fn);
+  return () => void messageSubs.delete(fn);
+}
+export function onStreamReady(fn: () => void) {
+  readySubs.add(fn);
+  return () => void readySubs.delete(fn);
+}
+
 let starting: Promise<void> | null = null;
 let autoTried = false;
 let stop: (() => void) | null = null;
@@ -82,7 +95,9 @@ export function startLive() {
       ready: (d) => {
         if ((d as Overview).client.session?.kind === "online") autoTried = false;
         set({ overview: d as Overview });
+        readySubs.forEach((f) => f());
       },
+      message: (d) => messageSubs.forEach((f) => f(d as Message)),
       session: (d) => {
         if ((d as Session | null)?.kind === "online") autoTried = false;
         patchClient((c) => ({ ...c, session: d as Session | null }));

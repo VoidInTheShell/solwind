@@ -132,10 +132,19 @@ export async function startPanel(options: PanelOptions) {
     const rows = store.sendIntents({offset:0,limit:Number.MAX_SAFE_INTEGER,endpointId:row.endpoint}).items.filter(r => r.caller_key === key);
     return {idempotency_key:key,state:row.state,needs_review:row.state === 'needs_review',parts:rows.map(r => ({key:r.key,state:r.state}))};
   };
+  /** One panel row as GET /api/messages serves it; the state stream pushes the same shape. */
+  const panelRow = (m: Message): Message | undefined => {
+    if (!config.getGlobal('messageLog.recordOutbound') && m.direction === 'outgoing') return undefined;
+    const linked = m.media?.kind && options.mediaLink ? {...m,media:{...m.media,url:options.mediaLink(m.id,m.media.kind)}} : m;
+    return messageDeliveries(config.getGlobal('messageLog.includeBody') ? {...linked} : {...linked,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store);
+  };
   const messages = () => config.getGlobal('messageLog.enabled') ? (options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId')))
-    .filter(m => config.getGlobal('messageLog.recordOutbound') || m.direction !== 'outgoing')
-    .map(m => m.media?.kind && options.mediaLink ? {...m,media:{...m.media,url:options.mediaLink(m.id,m.media.kind)}} : m)
-    .map(m => messageDeliveries(config.getGlobal('messageLog.includeBody') ? {...m} : {...m,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store)) : [];
+    .flatMap(m => panelRow(m) ?? []) : [];
+  /** Called by the runtime after a projection is recorded or updated and its outbox rows are committed. */
+  const publishMessage = (m: Message) => {
+    if (!streams.stateSubscribers || !config.getGlobal('messageLog.enabled')) return;
+    const row = panelRow(m); if (row) streams.state({ event: 'message', data: row });
+  };
   let boundPort = port;
   const sessionBody = (req: IncomingMessage) => {
     const session = auth.session(req);
@@ -344,6 +353,6 @@ export async function startPanel(options: PanelOptions) {
   } catch (error) { auth.close(); storage.close(); throw error; }
   const address = server.address(); if (address && typeof address === 'object') boundPort = address.port;
   config.setDerivePublicBaseUrl(() => `${options.publicOrigin ?? `http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`}/media/`);
-  return { server, auth, client, streams, recorder, port:boundPort,
+  return { server, auth, client, streams, recorder, port:boundPort, publishMessage,
     close:async () => { server.closeAllConnections(); await new Promise<void>((ok,reject) => server.close(e => e ? reject(e) : ok())); streams.close(); auth.close(); storage.close(); } };
 }

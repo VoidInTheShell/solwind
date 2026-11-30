@@ -214,6 +214,9 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     };
     apply = updateDeliveries;
     const converter = new TextEventConverter(native, store, binding, media);
+    // Projections touched by the event being accepted; pushed to the panel once intake commits it,
+    // so the pushed row already carries its pending deliveries.
+    const touched = new Map<string, Message>();
     const panelConverter: import('../contract/store.ts').EventConverter = {
       async prepare(event) {
         // A recall still updates the disposable view if upstream has already removed the body.
@@ -224,6 +227,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
             const recalled = {...previous,kind:'M21',...(typeof event.data.operatorId === 'string' ? {recalledBy:event.data.operatorId}:{})};
             if (effective.messageLog.persist) store.recordPanelMessage(binding.accountId,recalled,effective.messageLog.maxEntries);
             else messageRing.set(previous.id,recalled);
+            touched.set(recalled.id,recalled);
           }
         }
         const prepared = await converter.prepare(event);
@@ -242,6 +246,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
               messageRing.delete(m.id); messageRing.set(m.id,projected);
               while (messageRing.size > effective.messageLog.maxEntries) messageRing.delete(messageRing.keys().next().value!);
             }
+            touched.set(projected.id,projected);
           } catch { log('message_projection_failed','warn'); }
         }
         return prepared;
@@ -260,7 +265,10 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           }
         } catch (error) { if (!signal.aborted) available = false; throw error; }
       }, log: code => { if (code === 'intake_error') available = false; log(code, 'warn'); },
-      onCommitted: ids => { for (const id of ids) void deliveries.get(id)?.delivery.flush().catch(() => log('delivery_failed', 'warn')); },
+      onCommitted: ids => {
+        try { for (const m of touched.values()) panel?.publishMessage(m); } catch { log('message_push_failed','warn'); }
+        touched.clear();
+        for (const id of ids) void deliveries.get(id)?.delivery.flush().catch(() => log('delivery_failed', 'warn')); },
       connectedClients: id => deliveries.get(id)?.delivery.connectedClients() ?? 0 });
     await updateDeliveries(effective);
     panel = await startPanel({ publicOrigin: panelPublicOrigin(effective.media.proxy.publicBaseUrl,config.snapshot().automatic?.['media.proxy.publicBaseUrl']?.value),

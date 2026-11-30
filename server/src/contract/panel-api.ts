@@ -375,7 +375,10 @@ export type LogStreamEvent = Sse<'ready', Page<LogLine>> | Sse<'log', LogLine> |
 export type StateStreamEvent = Sse<'ready', Overview>
   | Sse<'session', Session | null> | Sse<'daemon', Daemon> | Sse<'account', Account | null>
   | Sse<'login', LoginAttempt | null> | Sse<'endpoint', Endpoint> | Sse<'send', Send>
-  | Sse<'send-status', SendStatusResult> | Sse<'metrics', Metrics>;
+  | Sse<'send-status', SendStatusResult> | Sse<'metrics', Metrics>
+  /** A panel message projection was recorded or updated (recall, media ready). Same shape as a
+   * GET /api/messages row, so messageLog.includeBody=false strips the body here too. */
+  | Sse<'message', Message>;
 /** GET/HEAD /media/:token shares the panel listener, uses reusable token auth rather
  * than panel cookie, supports HEAD/Range. It resolves the current asset version when
  * opened, including streaming-voice updates; it never exposes upstream tokens.
