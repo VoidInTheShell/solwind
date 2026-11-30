@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { isIP } from 'node:net';
 import type { NativePort } from '../contract/native.ts';
 import type { ActionDispatcher, PanelStorePort, StorePort } from '../contract/store.ts';
-import type { Chat, Endpoint, Metrics, Overview, LogLine, Page, PageQuery, EndpointKey, GlobalKey, ValuePatch } from '../contract/panel-api.ts';
+import type { Chat, Endpoint, Metrics, Overview, LogLine, Page, PageQuery, EndpointKey, GlobalKey, ValuePatch, Message, Send } from '../contract/panel-api.ts';
+import { messageDeliveries } from './messages.ts';
+import type { SendStatusResult } from '../contract/onebot.ts';
 import type { ActionRequest } from '../contract/onebot.ts';
 import { ManagerStorage, ManagerError, plain, shape, fail } from '../runtime/private-files.ts';
 import { ConfigStore, ConfigError } from '../config/store.ts';
@@ -14,7 +16,7 @@ import { ManagerAuth } from './auth.ts';
 import { PanelClient } from './client.ts';
 import type { ClientRuntime } from './client.ts';
 import { PanelStreams } from './streams.ts';
-import { toEndpointDto, toEndpointLogDto, classifyPeerAndThread } from './dto-mapper.ts';
+import { toEndpointDto, toEndpointLogDto, classifyPeerAndThread, toSendDtos } from './dto-mapper.ts';
 import type { EndpointRuntimeSnapshot } from './dto-mapper.ts';
 import { DEBUG_ACTIONS, UpstreamCallRecorder } from './debug-actions.ts';
 import { streamDebugUpload } from './multipart.ts';
@@ -24,6 +26,9 @@ export interface PanelOptions {
   store: PanelStorePort & Pick<StorePort, 'peer'>; runtime: ClientRuntime;
   metrics: () => Metrics | Promise<Metrics>;
   needsReview: () => Overview['needsReview'] | Promise<Overview['needsReview']>;
+  messageRows?: () => Message[];
+  sendStatus?: (endpoint: string, key: string) => Promise<SendStatusResult>;
+  cancelSend?: (endpoint: string, key: string) => Promise<void>;
   chatRuntime?: (native: string) => { in24h: number };
   endpointRuntime: (id: string) => EndpointRuntimeSnapshot;
   recorder?: UpstreamCallRecorder; streams?: PanelStreams;
@@ -97,6 +102,17 @@ export async function startPanel(options: PanelOptions) {
     } while (cursor);
     return rows;
   }
+  const sends = () => toSendDtos(store.sendIntents({offset:0,limit:Number.MAX_SAFE_INTEGER}).items);
+  const send = (id: string): Send => { const row = sends().find(row => row.id === id); if (!row) fail('not_found',404); return row; };
+  const status = async (row: Send): Promise<SendStatusResult> => {
+    const key = row.id.slice(row.endpoint.length+1);
+    if (options.sendStatus) return options.sendStatus(row.endpoint,key);
+    const rows = store.sendIntents({offset:0,limit:Number.MAX_SAFE_INTEGER,endpointId:row.endpoint}).items.filter(r => r.caller_key === key);
+    return {idempotency_key:key,state:row.state,needs_review:row.state === 'needs_review',parts:rows.map(r => ({key:r.key,state:r.state}))};
+  };
+  const messages = () => config.getGlobal('messageLog.enabled') ? (options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId')))
+    .filter(m => config.getGlobal('messageLog.recordOutbound') || m.direction !== 'outgoing')
+    .map(m => messageDeliveries(config.getGlobal('messageLog.includeBody') ? {...m} : {...m,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store)) : [];
   let boundPort = port;
   const sessionBody = (req: IncomingMessage) => {
     const session = auth.session(req);
@@ -146,6 +162,29 @@ export async function startPanel(options: PanelOptions) {
     const alive = () => auth.sessions.has(session.key) && Date.now()-session.created <= auth.absoluteMs() && Date.now()-(auth.sessions.get(session.key)?.last ?? 0) <= auth.idleMs();
     if (!['GET','HEAD'].includes(method ?? '')) auth.csrf(req,session);
     if (method === 'GET') {
+      if (path === '/api/messages') {
+        const q = pageQuery(u), p = u.searchParams;
+        const rows = messages().filter(m => (!p.get('thread') || m.thread.id === p.get('thread')) && (!p.get('kind') || m.kind === p.get('kind'))
+          && (!p.get('direction') || m.direction === p.get('direction'))
+          && (!p.get('category') || (m.kind === 'M99' ? 'unsupported' : ['M12','M17','M18','M19','M20','M21'].includes(m.kind) ? 'system' : 'chat') === p.get('category'))
+          && ((!p.get('endpoint') && !p.get('delivery')) || m.deliveries.some(d => (!p.get('endpoint') || d.endpoint === p.get('endpoint')) && (!p.get('delivery') || d.state === p.get('delivery'))))
+          && (!q.q || [m.id,m.num,m.body,m.thread.id,m.thread.name,m.sender?.name].some(v => String(v ?? '').toLowerCase().includes(q.q!.toLowerCase()))));
+        return json(res,paginate(rows,{...q,q:''}));
+      }
+      const msg = /^\/api\/messages\/([^/]+)$/.exec(path);
+      if (msg) {
+        const id = decodeURIComponent(msg[1]), m = messages().find(m => m.id === id); if (!m) fail('not_found',404);
+        const fresh = await native.message(id).catch(() => undefined);
+        if (fresh) { m.body = config.getGlobal('messageLog.includeBody') ? fresh.body ?? '' : ''; if (fresh.recall) m.kind = 'M21'; }
+        return json(res,{message:m,onebot:config.getGlobal('messageLog.includeBody') ? store.panelMessageEvent(config.getGlobal('upstream.accountId'),id,u.searchParams.get('endpoint') ?? undefined):null});
+      }
+      if (path === '/api/sends') {
+        const rows = sends().filter(s => (!u.searchParams.get('state') || s.state === u.searchParams.get('state') && !(u.searchParams.get('state') === 'needs_review' && s.detail?.startsWith('Manual review:'))) && (!u.searchParams.get('endpoint') || s.endpoint === u.searchParams.get('endpoint')));
+        rows.sort((a,b) => Number(b.state === 'needs_review')-Number(a.state === 'needs_review'));
+        const result = paginate(rows,pageQuery(u)); return json(res,result);
+      }
+      const detail = /^\/api\/sends\/([^/]+)$/.exec(path);
+      if (detail) { const row = send(decodeURIComponent(detail[1])), current = await status(row); return json(res,{send:send(row.id),status:current}); }
       if (path === '/api/overview') return json(res,await overview());
       if (path === '/api/client') return json(res,await client.state());
       if (path === '/api/endpoints') return json(res,endpoints());
@@ -183,6 +222,17 @@ export async function startPanel(options: PanelOptions) {
     }
     if (!['POST','PATCH','DELETE'].includes(method ?? '')) fail('not_found',404);
     const input = await body(req);
+    const sendMutation = /^\/api\/sends\/([^/]+)\/(reconcile|review|cancel)$/.exec(path);
+    if (sendMutation && method === 'POST') {
+      const row = send(decodeURIComponent(sendMutation[1])), key = row.id.slice(row.endpoint.length+1);
+      if (sendMutation[2] === 'review') {
+        const b = shape(input,['resolution']); if (b.resolution !== 'sent' && b.resolution !== 'not_sent') fail('invalid_request',400);
+        store.reviewSend(row.endpoint,key,b.resolution); return json(res,send(row.id));
+      }
+      shape(input,[]);
+      if (sendMutation[2] === 'cancel') { if (!options.cancelSend) fail('upstream_failed',502); await options.cancelSend(row.endpoint,key); return json(res,send(row.id)); }
+      const current = await status(row); return json(res,{send:send(row.id),status:current});
+    }
     if (path === '/api/session/logout' && method === 'POST') { shape(input,[]); res.setHeader('Set-Cookie',auth.logout(session)); return json(res,{ authenticated:false }); }
     if (path === '/api/session/password' && method === 'POST') { res.setHeader('Set-Cookie',await auth.change(input,req.socket.remoteAddress ?? '')); return json(res,{ authenticated:false }); }
     if (path === '/api/config' && method === 'PATCH') { const b = shape(input,['revision','values']); return json(res,await config.patchGlobal(b.revision,b.values as ValuePatch<GlobalKey>)); }

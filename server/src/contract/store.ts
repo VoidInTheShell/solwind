@@ -83,6 +83,11 @@ export interface ActionDispatcher {
 export interface StorePage<T> { items: T[]; total: number }
 export interface StorePageQuery { offset: number; limit: number; q?: string }
 export interface PanelStorePort {
+  configurePanelMessages(policy: import('./config.ts').GatewayConfig['messageLog']): void;
+  recordPanelMessage(accountId: string, message: import('./panel-api.ts').Message, maxEntries: number): void;
+  panelMessages(accountId: string): import('./panel-api.ts').Message[];
+  panelMessage(accountId: string, native: string): import('./panel-api.ts').Message | undefined;
+  panelMessageEvent(accountId: string, native: string, endpointId?: string): OneBotEvent | null;
   endpointLogs(endpointId: string, query: StorePageQuery & { kind?: string; result?: string }): StorePage<EndpointLogRow>;
   sendIntents(query: StorePageQuery & { endpointId?: string; state?: string }): StorePage<SendIntentRow>;
   deliveries(accountId: string, messageNative: string): DeliveryRow[];

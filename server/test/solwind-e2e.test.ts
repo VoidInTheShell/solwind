@@ -33,6 +33,7 @@ test('real composition: bootstrap, isolated fanout, WS send, media, state and du
     log: (line: { text: string }) => logs.push(line.text),
     initialOverrides: { 'upstream.mode': 'headless' as const, 'upstream.url': fake.url, 'upstream.accountId': fake.accountId,
       'upstream.tokenFile': tokenFile, 'manager.host': '127.0.0.1', 'manager.port': 0,
+      'messageLog.enabled':true, 'messageLog.includeBody':true, 'messageLog.persist':true,
       'reliability.initialCursor': 'zero' as const, 'upstream.statusIntervalMs': 1000, 'upstream.consumerName': '', 'upstream.sse.reconnectBackoffMs': '10,20' } };
   let runtime = await startSolwind(options);
   let ws: WebSocket | undefined;
@@ -63,6 +64,11 @@ test('real composition: bootstrap, isolated fanout, WS send, media, state and du
   fake.control.commitMessage({ id: 'fixture_inbound_1', threadId: fixtureGroupId, body: 'Fixture inbound text' }, 'catchup');
   await until(() => received.some(row => (row.wechat as { message_id?: string })?.message_id === 'fixture_inbound_1') && posts.length === 1, 'fanout');
   assert.equal(received.filter(row => (row.wechat as { message_id?: string })?.message_id === 'fixture_inbound_1').length, 1);
+  const messages = await (await fetch(base+'/api/messages?thread='+encodeURIComponent(fixtureGroupId),{headers:{Cookie:cookie}})).json();
+  assert.equal(messages.total,1); assert.equal(messages.items[0].id,'fixture_inbound_1');
+  assert.deepEqual(messages.items[0].deliveries.map((d: {endpoint:string}) => d.endpoint),['fixture_post','fixture_ws']);
+  const messageDetail = await (await fetch(base+'/api/messages/fixture_inbound_1',{headers:{Cookie:cookie}})).json();
+  assert.equal(messageDetail.onebot.wechat.message_id,'fixture_inbound_1');
   const groupId = runtime.store.peer('group', fixtureGroupId).num;
   ws!.send(JSON.stringify({ action: 'send_group_msg', params: { group_id: groupId, message: 'Fixture outgoing text', idempotency_key: 'fixture-key' }, echo: 'fixture-send' }));
   await until(() => fake.requests.some(req => req.path.endsWith('/sends') && req.method === 'POST'), 'upstream send');

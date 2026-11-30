@@ -608,7 +608,7 @@ export class ContractStore implements StorePort, PanelStorePort {
     const recent = (table: string, condition = '1') => Number(db.prepare(`SELECT count(*) n FROM ${table} WHERE ${condition} AND created_at >= ?`).get(since)!.n);
     return { inbound24h: Number(db.prepare('SELECT count(DISTINCT cursor) n FROM outbox WHERE created_at >= ?').get(since)!.n), forwarded24h: recent('outbox', "outcome = 'accepted'"), filtered24h: Number(db.prepare("SELECT count(*) n FROM endpoint_log WHERE result='filtered' AND at>=?").get(since)!.n),
       outbound24h: recent('send_intents'), failed24h: recent('send_intents', "state = 'failed'"),
-      needsReview: count("SELECT count(*) n FROM send_intents WHERE state = 'needs_review'"),
+      needsReview: count("SELECT count(*) n FROM send_intents s WHERE state = 'needs_review' AND NOT EXISTS (SELECT 1 FROM send_reviews r WHERE r.endpoint_id=s.endpoint_id AND r.caller_key=s.caller_key)"),
       idMap: { users: count("SELECT count(*) n FROM id_map WHERE kind = 'user'"), groups: count("SELECT count(*) n FROM id_map WHERE kind = 'group'"), messages: count('SELECT count(*) n FROM message_map') },
       storage: { dbMB: Number(db.prepare('PRAGMA page_count').get()!.page_count) * Number(db.prepare('PRAGMA page_size').get()!.page_size) / 1048576, mediaCacheMB: 0, mediaCacheLimitMB: 0 },
       lagEvents: cursor ? Number(BigInt(cursor.newest) - BigInt(cursor.current)) : 0 };
@@ -1368,6 +1368,53 @@ export class ContractStore implements StorePort, PanelStorePort {
     return { items, total };
   }
 
+  configurePanelMessages(policy: import('../contract/config.ts').GatewayConfig['messageLog']): void {
+    this.transaction(() => {
+      const db = this.#dbOrThrow();
+      if (!policy.persist || !policy.enabled) { db.exec('DELETE FROM panel_messages'); return; }
+      for (const row of db.prepare('SELECT account_id,native,projection FROM panel_messages').all()) {
+        const message = JSON.parse(row.projection as string) as import('../contract/panel-api.ts').Message;
+        if (!policy.recordOutbound && message.direction === 'outgoing') {
+          db.prepare('DELETE FROM panel_messages WHERE account_id=? AND native=?').run(row.account_id!,row.native!);
+        } else if (!policy.includeBody) {
+          const { link, quote, forward, location, ...metadata } = message;
+          db.prepare('UPDATE panel_messages SET projection=? WHERE account_id=? AND native=?')
+            .run(JSON.stringify({...metadata,body:''}),row.account_id!,row.native!);
+        }
+      }
+      db.prepare(`DELETE FROM panel_messages WHERE rowid NOT IN
+        (SELECT rowid FROM panel_messages ORDER BY at DESC,rowid DESC LIMIT ?)`).run(policy.maxEntries);
+    });
+  }
+
+  recordPanelMessage(accountId: string, message: import('../contract/panel-api.ts').Message, maxEntries: number): void {
+    this.transaction(() => {
+      const db = this.#dbOrThrow();
+      db.prepare(`INSERT INTO panel_messages(account_id,native,at,projection) VALUES (?,?,?,?)
+        ON CONFLICT(account_id,native) DO UPDATE SET at=excluded.at,projection=excluded.projection`)
+        .run(accountId, message.id, message.at, JSON.stringify(message));
+      db.prepare(`DELETE FROM panel_messages WHERE rowid NOT IN
+        (SELECT rowid FROM panel_messages ORDER BY at DESC,rowid DESC LIMIT ?)`).run(maxEntries);
+    });
+  }
+
+  panelMessages(accountId: string): import('../contract/panel-api.ts').Message[] {
+    return this.#dbOrThrow().prepare('SELECT projection FROM panel_messages WHERE account_id=? ORDER BY at DESC,rowid DESC')
+      .all(accountId).map(row => JSON.parse(row.projection as string) as import('../contract/panel-api.ts').Message);
+  }
+
+  panelMessage(accountId: string, native: string): import('../contract/panel-api.ts').Message | undefined {
+    const row = this.#dbOrThrow().prepare('SELECT projection FROM panel_messages WHERE account_id=? AND native=?').get(accountId,native);
+    return row ? JSON.parse(row.projection as string) as import('../contract/panel-api.ts').Message : undefined;
+  }
+
+  panelMessageEvent(accountId: string, native: string, endpointId?: string): import('../contract/onebot.ts').OneBotEvent | null {
+    const row = this.#dbOrThrow().prepare(`SELECT o.payload FROM outbox o JOIN message_map m ON m.num=o.message_num
+      WHERE m.account_id=? AND m.native=? AND (? IS NULL OR o.endpoint_id=?) ORDER BY o.id LIMIT 1`)
+      .get(accountId,native,endpointId ?? null,endpointId ?? null);
+    return row ? JSON.parse(row.payload as string) as import('../contract/onebot.ts').OneBotEvent : null;
+  }
+
   sendIntents(
     query: StorePageQuery & { endpointId?: string; state?: string },
   ): StorePage<SendIntentRow> {
@@ -1403,6 +1450,7 @@ export class ContractStore implements StorePort, PanelStorePort {
       args.push(needle, needle, needle, needle, needle, needle, needle, needle, needle, needle);
     }
 
+    if (query.state === 'needs_review') where.push("NOT EXISTS (SELECT 1 FROM send_reviews r WHERE r.endpoint_id=send_intents.endpoint_id AND r.caller_key=send_intents.caller_key)");
     const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const total = (db.prepare(`SELECT COUNT(*) AS count FROM send_intents ${clause}`).get(...args) as { count: number }).count;
     if (limit === 0) return { items: [], total };
@@ -1412,7 +1460,10 @@ export class ContractStore implements StorePort, PanelStorePort {
       ${clause}
       ORDER BY created_at DESC, endpoint_id ASC, caller_key ASC, part_index ASC
       LIMIT ? OFFSET ?
-    `).all(...args, limit, offset).map(mapSendIntentRow);
+    `).all(...args, limit, offset).map(mapSendIntentRow).map(row => {
+      const review = this.sendReview(row.endpoint_id,row.caller_key);
+      return review ? {...row,failure_detail:`Manual review: ${review.resolution}${row.failure_detail ? '; ' + row.failure_detail : ''}`} : row;
+    });
 
     return { items, total };
   }

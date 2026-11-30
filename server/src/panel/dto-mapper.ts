@@ -235,8 +235,8 @@ export function toSendDtos(rows: SendIntentRow[], threadNames?: ReadonlyMap<stri
     const first = parts[0];
     let state: Send['state'] = 'accepted';
     if (parts.some((p) => p.state === 'needs_review')) state = 'needs_review';
-    else if (parts.some((p) => p.state === 'failed')) state = 'failed';
-    else if (parts.some((p) => p.state === 'submitting' || p.state === 'running' || p.state === 'inflight')) state = 'submitting';
+    else if (parts.some((p) => p.state === 'failed' || p.state === 'conflict')) state = 'failed';
+    else if (parts.some((p) => p.state === 'submitting' || p.state === 'running' || p.state === 'inflight' || p.state === 'prepared')) state = 'submitting';
     else if (parts.some((p) => p.state === 'queued')) state = 'queued';
     else if (parts.every((p) => p.state === 'cancelled')) state = 'cancelled';
 

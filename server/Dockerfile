@@ -4,9 +4,11 @@ FROM scratch AS native-artifact
 COPY --from=native-bundle / /
 
 FROM node:24.22.3-bookworm-slim AS web-build
-WORKDIR /web
+# web/src/lib/types.ts re-exports the panel DTO types from server/src/contract (type-only).
+WORKDIR /repo/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY server/src/contract/ /repo/server/src/contract/
 COPY web/ ./
 RUN npm run build
 
@@ -45,7 +47,7 @@ COPY server/src/ ./src/
 COPY server/deploy/ ./deploy/
 COPY server/LICENSE ./LICENSE
 COPY web/src/lib/config-schema.ts /app/web/src/lib/config-schema.ts
-COPY --from=web-build /web/dist/ /app/web/dist/
+COPY --from=web-build /repo/web/dist/ /app/web/dist/
 USER node
 EXPOSE 5088
 STOPSIGNAL SIGTERM

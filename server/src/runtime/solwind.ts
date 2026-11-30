@@ -8,7 +8,7 @@ import type { ConfigStoreOptions, EndpointFlatValues } from '../config/store.ts'
 import type { EndpointConfig, GatewayConfig, ObservableSnapshot } from '../contract/config.ts';
 import type { NativeAccount, NativeStatus } from '../contract/native.ts';
 import type { StoreBinding, ActionDispatcher } from '../contract/store.ts';
-import type { Account, ClientState, Metrics, LogLine } from '../contract/panel-api.ts';
+import type { Account, ClientState, Metrics, LogLine, Message } from '../contract/panel-api.ts';
 import { ContractStore } from '../store/contract-store.ts';
 import { NativeClient } from '../native/client.ts';
 import { ContractNative } from '../native/port.ts';
@@ -23,6 +23,7 @@ import { traceNativePort, UpstreamCallRecorder, DEBUG_ACTIONS } from '../panel/d
 import { startBundledNative } from './bundled-native.ts';
 import { atomicPrivate, readPrivate, privateDir } from './private-files.ts';
 import { MediaService } from '../media/service.ts';
+import { projectMessage } from '../panel/messages.ts';
 import { safeAvatar } from '../panel/avatar.ts';
 
 export interface RuntimeOptions {
@@ -55,6 +56,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     const line: LogLine = { at: new Date().toISOString(), source: 'pipeline', level, text };
     streams.log(line); options.log?.(line);
   };
+  const messageRing = new Map<string,Message>();
   const deliveries = new Map<string, { config: EndpointConfig; delivery: Delivery; selfId: number; payloadLimit: number }>();
   let apply = async (_next: GatewayConfig) => {};
   let observables = (): ObservableSnapshot => ({});
@@ -66,6 +68,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     messageRetentionDays: effective.idMapping.messageRetentionDays,
     sendIntentRetentionDays: effective.reliability.sendIntentRetentionDays,
     postAttemptRetentionDays: effective.reliability.postAttemptRetentionDays });
+  store.configurePanelMessages(effective.messageLog);
   const idPath = join(root, 'db-id');
   if (!readPrivate(idPath)) atomicPrivate(idPath, randomUUID());
   const dbId = readPrivate(idPath)!.toString('utf8').trim();
@@ -170,6 +173,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       return update;
     };
     const reconcileDeliveries = async (next: GatewayConfig) => {
+      if (!isDeepStrictEqual(effective.messageLog,next.messageLog)) { store.configurePanelMessages(next.messageLog); messageRing.clear(); }
       effective = next;
       uploadLimit = next.media.upload.maxBytes || upstreamUploadLimit;
       actions.options.sendTimeoutMs = next.upstream.sendTimeoutMs;
@@ -203,8 +207,27 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       }
     };
     apply = updateDeliveries;
+    const converter = new TextEventConverter(native, store, binding, media);
+    const panelConverter: import('../contract/store.ts').EventConverter = {
+      async prepare(event) {
+        const prepared = await converter.prepare(event);
+        const m = prepared.message;
+        if (effective.messageLog.enabled && m && (m.direction !== 'outgoing' || effective.messageLog.recordOutbound)) {
+          try {
+            const projected = projectMessage(m,store,effective.messageLog.includeBody,prepared);
+            if (effective.messageLog.persist) store.recordPanelMessage(m.accountId,projected,effective.messageLog.maxEntries);
+            else {
+              messageRing.delete(m.id); messageRing.set(m.id,projected);
+              while (messageRing.size > effective.messageLog.maxEntries) messageRing.delete(messageRing.keys().next().value!);
+            }
+          } catch { log('message_projection_failed','warn'); }
+        }
+        return prepared;
+      },
+      convert: (prepared,endpoint) => converter.convert(prepared,endpoint),
+    };
     intake = new Intake({ dbId, consumerName: upstream.consumerName, initialCursor: effective.reliability.initialCursor, native, store,
-      converter: new TextEventConverter(native, store, binding, media), endpoints: () => effective.endpoints,
+      converter: panelConverter, endpoints: () => effective.endpoints,
       newestCursor: () => native.newestCursor(), reconnectBackoffMs: reconnectBackoff(upstream.sse.reconnectBackoffMs),
       stream: async function* (after, signal, connected) {
         try {
@@ -219,6 +242,15 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       connectedClients: id => deliveries.get(id)?.delivery.connectedClients() ?? 0 });
     await updateDeliveries(effective);
     panel = await startPanel({ dataDir: root, config, native, dispatcher, store, recorder, streams, mediaRoute: (req, res) => media.route(req, res),
+      messageRows: () => effective.messageLog.persist ? store.panelMessages(binding.accountId).slice(0,effective.messageLog.maxEntries) : [...messageRing.values()].reverse().slice(0,effective.messageLog.maxEntries),
+      sendStatus: (endpoint,key) => actions.inspect(endpoint,key),
+      cancelSend: async (endpoint,key) => {
+        for (const row of store.send(endpoint,key)) {
+          const response = row.native_job_id ? await native.cancelJob(row.native_job_id)
+            : await native.cancelSend(row.native_send_id ?? (await native.sendByKey(row.upstream_key)).id);
+          actions.record(row,response);
+        }
+      },
       bootstrapToken: options.bootstrapToken, metrics, needsReview: () => toSendDtos(store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items),
       endpointRuntime: id => ({ state: !effective.endpoints.find(ep => ep.id === id)?.enabled ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }),
       runtime: { state, restart, skipToLatest: async () => { await intake!.skipToLatest(); },
