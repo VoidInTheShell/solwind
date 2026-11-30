@@ -73,7 +73,7 @@ test('media result links refresh and voice uses format override and base64; miss
 test('lists page, filter people and membership, omit count, fall back card and use role evidence', async () => {
   const people = [{ id: 'wxid_fixture_friend', relation: 'friend', nickname: 'Fixture' }, { id: 'gh_fixture', relation: 'friend' }, { id: 'wxid_fixture_other', relation: 'non_contact' }, { id: 'filehelper', relation: 'friend' }];
   const group = { id: 'fixture@chatroom', isInGroup: true, ownerId: 'wxid_fixture_friend', administratorIds: [] };
-  const h = setup({ contacts: async q => page(people), groups: async () => page([group, { ...group, id: 'left@chatroom', isInGroup: false }]), group: async () => group, members: async () => page([{ id: 'wxid_fixture_friend', username: 'wxid_fixture_friend', nickname: 'Fixture', roomDisplayName: '' }]) });
+  const h = setup({ contacts: async q => page(people), groups: async () => page([{ id: group.id, displayName: 'Fixture group', ownerId: group.ownerId }, { ...group, id: 'left@chatroom', isInGroup: false }, { id: 'gone@chatroom', deleted: true }]), /* real list items have no isInGroup */ group: async () => group, members: async () => page([{ id: 'wxid_fixture_friend', username: 'wxid_fixture_friend', nickname: 'Fixture', roomDisplayName: '' }]) });
   assert.equal((await h.invoke('get_friend_list')).data.length, 1);
   const groups = (await h.invoke('get_group_list')).data; assert.equal(groups.length, 1); assert.equal(groups[0].member_count, undefined);
   const members = (await h.invoke('get_group_member_list', { group_id: groups[0].group_id })).data;

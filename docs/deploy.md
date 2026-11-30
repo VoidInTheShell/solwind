@@ -17,7 +17,7 @@ docker build -f server/Dockerfile.native -t solwind:native-artifact .
 docker build -f server/Dockerfile --target headless -t solwind:headless .
 ```
 
-两个镜像都带 web/dist 和 FFmpeg。FFmpeg 7.1.3 从官方源码编译，启用 libmp3lame、libopus、libopencore-amrnb 与 version3；构建时用 ffmpeg -encoders 检查 pcm_s16le、libmp3lame、libopus、libopencore_amrnb。AMR-NB 的构建选项见 [FFmpeg 编码器文档](https://ffmpeg.org/ffmpeg-codecs.html#libopencore_002damrnb)。源码压缩包和 LGPLv3 文本随镜像保存在 /opt/ffmpeg/share/doc，原生许可在 /usr/share/doc/agent-wechat-native。
+两个镜像都带 web/dist 和 FFmpeg（含 ffprobe）。FFmpeg 7.1.3 从官方源码编译，启用 libmp3lame、libopus、libopencore-amrnb、libx264 与 gpl/version3；构建时检查 ffprobe 存在、编码器 pcm_s16le、libmp3lame、libopus、libopencore_amrnb、libx264、aac 可用。语音转码用前四个；agent-wechat 发送视频时调用 ffprobe 和 libx264/aac 转码（缺了会报 media_encoder_unavailable）。启用 libx264 后这个 ffmpeg 程序按 GPLv3 分发，它作为独立进程运行，不与 solwind 链接；源码压缩包和 GPLv3 文本随镜像保存在 /opt/ffmpeg/share/doc，原生许可在 /usr/share/doc/agent-wechat-native。
 
 ## managed：默认单容器
 

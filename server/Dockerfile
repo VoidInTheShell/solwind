@@ -12,33 +12,36 @@ COPY server/src/contract/ /repo/server/src/contract/
 COPY web/ ./
 RUN npm run build
 
-# Explicit AMR-NB support; do not depend on distro ffmpeg codec selection.
+# Explicit AMR-NB support; do not depend on distro ffmpeg codec selection. agent-wechat's
+# video sends also need ffprobe and libx264 + aac (see media_video.rs in v3.2.1); libx264 makes
+# this ffmpeg binary GPLv3 (--enable-gpl --enable-version3). It runs as a separate process.
 FROM debian:bookworm-slim AS ffmpeg-build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential pkg-config curl ca-certificates xz-utils nasm \
-    libmp3lame-dev libopus-dev libopencore-amrnb-dev \
+    libmp3lame-dev libopus-dev libopencore-amrnb-dev libx264-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 RUN curl -fsSLo ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz \
     && tar -xf ffmpeg.tar.xz --strip-components=1 \
     && ./configure --prefix=/opt/ffmpeg --disable-debug --disable-doc \
-       --disable-ffplay --disable-ffprobe --enable-version3 \
-       --enable-libmp3lame --enable-libopus --enable-libopencore-amrnb \
+       --disable-ffplay --enable-gpl --enable-version3 \
+       --enable-libmp3lame --enable-libopus --enable-libopencore-amrnb --enable-libx264 \
     && make -j2 && make install \
-    && install -Dm644 COPYING.LGPLv3 /opt/ffmpeg/share/doc/COPYING.LGPLv3 \
+    && install -Dm644 COPYING.GPLv3 /opt/ffmpeg/share/doc/COPYING.GPLv3 \
     && install -Dm644 ffmpeg.tar.xz /opt/ffmpeg/share/doc/ffmpeg-7.1.3.tar.xz
 
 FROM node:24.22.3-bookworm-slim AS runtime
 WORKDIR /app/server
 ENV NODE_ENV=production SOLWIND_DATA_DIR=/data SOLWIND_BIND=0.0.0.0 SOLWIND_PORT=5088
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libmp3lame0 libopus0 libopencore-amrnb0 \
+    ca-certificates libmp3lame0 libopus0 libopencore-amrnb0 libx264-164 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o node -g node -m 0700 /data
 COPY --from=ffmpeg-build /opt/ffmpeg/ /opt/ffmpeg/
 ENV PATH=/opt/ffmpeg/bin:$PATH
 RUN ffmpeg -hide_banner -encoders > /tmp/encoders \
-    && for codec in pcm_s16le libmp3lame libopus libopencore_amrnb; do \
+    && command -v ffprobe >/dev/null \
+    && for codec in pcm_s16le libmp3lame libopus libopencore_amrnb libx264 aac; do \
          grep -Eq "[[:space:]]$codec[[:space:]]" /tmp/encoders || exit 1; done \
     && rm /tmp/encoders
 COPY server/package.json server/package-lock.json ./

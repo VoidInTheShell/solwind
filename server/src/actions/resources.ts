@@ -29,5 +29,7 @@ export class Resources {
     const contacts = await allPages(query => this.native.contacts({ ...query, relation: 'friend' }));
     return contacts.filter((c): c is NativeContact => 'relation' in c && c.relation === 'friend' && classifyConversation(c.id, c) === 'T01' && (!c.classification || c.classification.namespace === 'wechat' && c.classification.category === 'unknown')).map(c => this.friend(c));
   }
-  async groups() { return (await allPages(query => this.native.groups(query))).filter((g): g is NativeGroup => 'isInGroup' in g && g.isInGroup !== false).map(g => this.group(g)); }
+  // Real v3.2.1 list items carry no isInGroup (only the group detail does): drop tombstones and
+  // groups explicitly marked as left, keep everything else.
+  async groups() { return (await allPages(query => this.native.groups(query))).filter((g): g is NativeGroup => !('deleted' in g) && (g as { isInGroup?: boolean | null }).isInGroup !== false).map(g => this.group(g)); }
 }
