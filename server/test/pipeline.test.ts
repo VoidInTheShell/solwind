@@ -50,6 +50,85 @@ const committed = (cursor: string) => ({ cursor, kind: 'message.committed', crea
   data: { messageId: 'fixture_message_' + cursor, threadId: 'wxid_fixture_peer', origin: 'catchup', direction: 'incoming' } });
 const dispatcher = { async invoke(request: { echo?: unknown }) { return { status: 'ok' as const, retcode: 0, data: null, echo: request.echo }; } };
 
+test('idle metadata tail commits and ACKs without another event; failed ACK recovers before reconnect', async t => {
+  const f = await fixture(t);
+  const original = f.native.ack.bind(f.native);
+  let calls = 0;
+  const recovered = Promise.withResolvers<void>();
+  f.native.ack = async (consumer, request) => {
+    assert.equal(f.store.cursor(consumer).persisted, '3');
+    assert.equal(request.cursor, '3');
+    if (++calls === 1) throw new NativeError('request_failed');
+    const result = await original(consumer, request); recovered.resolve(); return result;
+  };
+  for (let i = 0; i < 3; i++) f.upstream.control.emit('metadata.changed', {});
+  void f.intake.start();
+  await Promise.race([recovered.promise, delayFailure(3000)]);
+  await f.intake.stop();
+  assert.equal(f.store.cursor(f.intake.consumer).acked, '3');
+  assert.equal(calls, 2);
+  assert.equal(f.conversions(), 0);
+});
+
+function delayFailure(ms: number): Promise<never> {
+  return new Promise((_resolve, reject) => { const timer = setTimeout(() => reject(new Error('intake stalled')), ms); timer.unref(); });
+}
+
+test('a message behind 1000 metadata events reaches the fake backend within seconds', async t => {
+  const received = Promise.withResolvers<string>();
+  const server = createServer((req, res) => {
+    let body = ''; req.on('data', chunk => body += chunk);
+    req.on('end', () => { received.resolve(body); res.end(); });
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const ep = endpoint('fixture_backlog', { type: 'httpPost', policy: converterEndpoint().policy,
+    url: 'http://127.0.0.1:' + (server.address() as { port: number }).port });
+  const f = await fixture(t, [ep]);
+  const delivery = await startEndpointDelivery({ endpoint: ep, store: f.store, dispatcher, selfId: 1,
+    status: () => ({}), defaultMaxPayloadBytes: 1024 * 1024 });
+  try {
+    f.intake.options.converter = new TextEventConverter(f.native, f.store,
+      { serverId: 'fixture_server', accountId: f.upstream.accountId, ownUsername: 'wxid_fixture_self' });
+    f.intake.options.onCommitted = ids => { if (ids.length) void delivery.flush(); };
+    for (let i = 0; i < 1000; i++) f.upstream.control.emit('metadata.changed', {});
+    f.upstream.control.commitMessage(nativeMessage({ id: 'fixture_backlog_message', accountId: f.upstream.accountId }), 'catchup');
+    const start = performance.now();
+    void f.intake.start();
+    const payload = JSON.parse(await Promise.race([received.promise, delayFailure(5000)]));
+    t.diagnostic('fake backend message latency ms: ' + Math.round(performance.now() - start));
+    assert.equal(payload.wechat.message_id, 'fixture_backlog_message');
+    await f.intake.stop();
+  } finally {
+    await delivery.close(); await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('buffered metadata cannot advance past a failed message; replay delivers it once', async t => {
+  const f = await fixture(t);
+  const prepare = f.intake.options.converter.prepare;
+  let attempts = 0;
+  f.intake.options.converter.prepare = async event => {
+    if (++attempts === 1) throw new NativeError('request_failed');
+    return prepare(event);
+  };
+  f.upstream.control.emit('metadata.changed', {});
+  f.upstream.control.emit('message.committed', committed('2').data);
+  f.upstream.control.emit('metadata.changed', {});
+  const done = Promise.withResolvers<void>();
+  const ack = f.native.ack.bind(f.native);
+  f.native.ack = async (consumer, request) => {
+    const result = await ack(consumer, request);
+    if (request.cursor === '3') done.resolve();
+    return result;
+  };
+  void f.intake.start();
+  await Promise.race([done.promise, delayFailure(3000)]);
+  await f.intake.stop();
+  assert.equal(attempts, 2);
+  assert.equal(f.store.pending('fixture_a', 10).length, 1);
+  assert.equal(f.store.cursor(f.intake.consumer).acked, '3');
+});
+
 test('intake commits all endpoint queues before ACK and replay after commit/ACK crash does not convert twice', async t => {
   const f = await fixture(t, [endpoint('fixture_a'), endpoint('fixture_b')]);
   const ack = f.native.ack.bind(f.native);

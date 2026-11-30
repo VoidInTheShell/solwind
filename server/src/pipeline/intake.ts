@@ -5,8 +5,11 @@ import type { EventConverter, InboundDelivery, PreparedInbound } from '../contra
 import type { Account } from '../contract/panel-api.ts';
 import type { ContractStore } from '../store/contract-store.ts';
 
-const kinds = new Set(['message.committed', 'message.updated', 'message.recalled', 'thread.updated', 'group.updated',
-  'contact.updated', 'friend_request.updated', 'send.updated', 'job.updated', 'media.ready', 'operation.updated', 'account.connection', 'account.updated']);
+// Other kinds are consumed by the runtime activity/state stream, not the converter.
+const kinds = new Set(['message.committed', 'message.updated', 'message.recalled', 'friend_request.updated']);
+// Scheduling cadence, not a queue limit. Messages commit immediately.
+const ACK_INTERVAL_MS = 25;
+const ACK_BATCH_SIZE = 100;
 export type IntakeLogDetail = { from: string; to: string } | { cursor: string; code: string } | { code: string; attempt: number };
 const errorCode = (error: unknown) => {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -47,7 +50,11 @@ export class Intake {
       options.store.setEndpointOutbox(endpoint.id, { ...endpoint.outbox, name: endpoint.name });
   }
   async accept(event: NativeEvent) {
-    const { store, converter, native } = this.options;
+    await this.#persist(event);
+    await this.#ackPersisted(true);
+  }
+  async #persist(event: NativeEvent) {
+    const { store, converter } = this.options;
     this.newest = event.cursor;
     this.streamState.lastEventAt = new Date().toISOString();
     const previous = store.cursor(this.consumer);
@@ -63,7 +70,7 @@ export class Intake {
       }
       const endpointIds = store.transaction(() => {
         const deliveries: InboundDelivery[] = [];
-        for (const endpoint of this.options.endpoints()) {
+        for (const endpoint of prepared ? this.options.endpoints() : []) {
           store.setEndpointOutbox(endpoint.id, { ...endpoint.outbox, name: endpoint.name });
           if ((!endpoint.enabled && endpoint.outbox.whileDisabled === 'skip') || !prepared) continue;
           const events = converter.convert(prepared, endpoint);
@@ -83,8 +90,66 @@ export class Intake {
       });
       this.options.onCommitted?.(endpointIds);
     }
-    await native.ack(this.consumer, { cursor: event.cursor });
-    store.markAcked(this.consumer, event.cursor);
+  }
+  async #ackPersisted(force = false) {
+    const { store, native } = this.options;
+    const { persisted, acked } = store.cursor(this.consumer);
+    if (!force && persisted === acked) return;
+    await native.ack(this.consumer, { cursor: persisted });
+    store.markAcked(this.consumer, persisted);
+  }
+  async #drain(events: AsyncIterable<NativeEvent>, signal: AbortSignal, accepted: () => void, cancel: () => void) {
+    const iterator = events[Symbol.asyncIterator]();
+    let next = iterator.next(), pending = 0, ackAt = Date.now() + ACK_INTERVAL_MS;
+    let ignored: NativeEvent[] = [];
+    const commitIgnored = () => {
+      if (!ignored.length) return;
+      const { store } = this.options;
+      const previous = BigInt(store.cursor(this.consumer).persisted);
+      const last = ignored.at(-1)!;
+      store.transaction(() => {
+        // These kinds have neither message stats nor deliveries. Only their final
+        // cursor is stored; there is no raw-event journal to populate per item.
+        if (BigInt(last.cursor) > previous) store.acceptEvent(this.consumer, last, []);
+      });
+      this.newest = last.cursor; this.streamState.lastEventAt = new Date().toISOString();
+      ignored = [];
+    };
+    try {
+      while (!signal.aborted) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const item = await (pending ? Promise.race([
+          next,
+          new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), Math.max(0, ackAt - Date.now())); }),
+        ]).finally(() => clearTimeout(timer)) : next);
+        if (!item) {
+          commitIgnored();
+          await this.#ackPersisted(); pending = 0; ackAt = Date.now() + ACK_INTERVAL_MS;
+          continue; // Keep the same in-flight next(); never issue concurrent reads.
+        }
+        if (item.done || signal.aborted) break;
+        if (kinds.has(item.value.kind)) {
+          commitIgnored();
+          await this.#persist(item.value);
+        } else ignored.push(item.value);
+        accepted();
+        if (++pending >= ACK_BATCH_SIZE || Date.now() >= ackAt) {
+          commitIgnored();
+          await this.#ackPersisted(); pending = 0; ackAt = Date.now() + ACK_INTERVAL_MS;
+        }
+        next = iterator.next();
+      }
+      commitIgnored();
+      await this.#ackPersisted();
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      commitIgnored();
+      await this.#ackPersisted();
+    } finally {
+      cancel();
+      await next.catch(() => {});
+      await iterator.return?.();
+    }
   }
   start() {
     if (this.#run) return this.#run;
@@ -117,12 +182,9 @@ export class Intake {
           this.streamState.state = 'connected';
           this.streamState.connectedAt = new Date().toISOString();
         };
-        const events = this.options.stream(after.persisted, signal, connected);
-        for await (const event of events) {
-          if (signal.aborted) break;
-          await this.accept(event);
-          attempt = 0;
-        }
+        const connection = new AbortController();
+        const events = this.options.stream(after.persisted, AbortSignal.any([signal, connection.signal]), connected);
+        await this.#drain(events, signal, () => { attempt = 0; }, () => connection.abort());
       } catch (error) {
         if (signal.aborted) break;
         this.options.log?.('intake_error', { code: errorCode(error), attempt: attempt + 1 });
