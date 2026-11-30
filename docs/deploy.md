@@ -30,7 +30,7 @@ docker compose -f server/compose.yaml exec solwind cat /data/panel/bootstrap-tok
 
 打开 http://127.0.0.1:5088，以 bootstrap token 设置新的面板密码，再在面板完成微信登录和 OneBot 端点配置。数据卷初建时由镜像初始化为 UID/GID 1000、0700；使用 bind mount 时须提前设置同样的所有权和权限。不要对同一个数据目录同时启动两个实例。
 
-默认只发布主机 127.0.0.1。远程访问可用 SSH 本地转发保持相同端口。首次部署可用 PANEL_PORT=5090 改端口，容器内外保持一致；PANEL_PUBLISH_ADDR 控制主机发布地址。当前面板校验 Host/Origin，不能仅把发布地址改成公网地址就视为任意域名可用；域名/TLS 入口还需要运行时支持的 public origin 接线，当前 composed CLI 没有暴露该选项，需协调器后续处理。媒体 publicBaseUrl 在面板配置成后端实际可达的 URL。
+默认只发布主机 127.0.0.1。远程访问可用 SSH 本地转发保持相同端口。首次部署可用 PANEL_PORT=5090 改端口，容器内外保持一致；PANEL_PUBLISH_ADDR 控制主机发布地址。域名/TLS 入口通过设置 `media.proxy.publicBaseUrl` 声明可信公共地址，例如 `https://solwind.example.com/media/`，保存后重启 solwind。组合运行时从该 URL 提取 origin 传给面板，允许该域名的 Host 和精确 Origin，并为 HTTPS 开启 Secure cookie。反向代理保留原始 Host，转发 `/api/`、`/media/` 和静态页面到同一面板端口；SSE 路由关闭响应缓冲。不要依赖 X-Forwarded-* 改变信任范围。该键留空时仍按本地监听地址自动生成媒体 URL；媒体 URL 与面板入口共用 origin。
 
 容器只保留 SOLWIND_DATA_DIR、SOLWIND_BIND、SOLWIND_PORT 三个 bootstrap 环境变量；监听值仅在新配置创建时写入 ConfigStore，已有配置由面板管理。修改已有监听端口时，同时修改面板保存值和 Compose 的 PANEL_PORT，并重启。业务配置不使用 ONEBOT_*、WECHAT_* 或旧 manager 环境变量。
 
@@ -77,4 +77,4 @@ bash server/scripts/bundled-container-smoke.sh
 
 CI 的 build 工作流包含普通容器检查；native container 仅手动 workflow_dispatch 或正式 release 调用，均启用 BuildKit 分层缓存。目前没有 GHCR 登录/推送步骤；可在另行授权后为正式 tag 发布 solwind 的 managed/headless 镜像。
 
-本次 worker 环境不能执行 Docker，镜像构建、Compose 真机启动、编码器构建输出与 bundled-daemon smoke 均须在协调器推送后由 CI 验证，不视作已经通过。
+已验证（2026-11-30，GitHub Actions）：普通容器检查（镜像构建、FFmpeg 编码器检查、生产依赖镜像内单元测试与 fake CLI 启停）和 native container（编译 agent-wechat v3.2.1、`--network none` 下真实 daemon 启停冒烟）均通过。尚未验证：Compose 真机启动与实号登录、收发（P4-2 实号验收）。

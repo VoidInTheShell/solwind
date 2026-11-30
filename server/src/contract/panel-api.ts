@@ -82,7 +82,7 @@ export interface Message {
   direction: "incoming" | "outgoing" | null;
   body: string;
   mentionsSelf?: boolean;
-  media?: { state: string; size?: string; name?: string; duration?: string };
+  media?: { kind?: "image" | "voice" | "video" | "file"; url?: string; state: string; size?: string; name?: string; duration?: string };
   link?: { title: string; desc: string; source: string };
   quote?: { name: string; text: string };
   forward?: { title: string; lines: string[] };
@@ -111,6 +111,7 @@ export interface Chat {
   name: string;
   kind: string;
   peer: string;
+  lastMessage?: { at: string; sender?: string; text: string };
   members?: number;
   myRole?: string;
   lastAt: string;
@@ -231,7 +232,7 @@ export interface PanelSession {
   csrfToken?: string;
 }
 export interface PanelError {
-  error: { code: string; wording: string; fields?: Record<string, string>; requestId?: string };
+  error: { code: string; wording: string; message?: string; fields?: Record<string, string>; requestId?: string };
 }
 /** Common failures: 400 input, 401 expired session, 403 CSRF/policy/scope,
  * 404 missing item, 409 config revision/id-map conflict, 413 upload size,
@@ -340,9 +341,10 @@ export interface PanelRoutes {
   'POST /api/config/apply': Route<None, None, ConfigSnapshot>;
   'GET /api/chats': Route<PageQuery & { kind?: string }, never, Page<Chat>>;
   'PATCH /api/chats/:native': Route<None, { forward: Chat['forward'] }, Chat>;
+  'GET /api/chats/sync/:id': Route<None, never, { state: 'running' | 'succeeded' | 'failed'; contacts: { state: string; code?: string }; groups: { state: string; code?: string } }>;
   'POST /api/chats/sync': Route<None, None, { operationId: string }, 202>;
   'GET /api/messages': Route<MessageQuery, never, Page<Message>>;
-  'GET /api/messages/:id': Route<None, never, { message: Message; onebot: OneBotEvent | null }>;
+  'GET /api/messages/:id': Route<{ endpoint?: string }, never, { message: Message; onebot: OneBotEvent | null }>;
   'GET /api/sends': Route<SendQuery, never, Page<Send>>;
   'GET /api/sends/:id': Route<None, never, { send: Send; status: SendStatusResult }>;
   'POST /api/sends/:id/reconcile': Route<None, None, { send: Send; status: SendStatusResult }>;

@@ -22,10 +22,12 @@ export function nativeErrorPolicy(code: string, status: number) {
 
 export class NativeError extends Error {
   code: string; status: number; retryable!: boolean; retryWithBackoff!: boolean; cancelled!: boolean;
-  constructor(code: string, status = 0) {
-    // Neither URLs, upstream error text, tokens nor message bodies belong in errors.
+  readonly upstreamMessage?: string;
+  constructor(code: string, status = 0, upstreamMessage?: string) {
+    // Keep Error.message safe for logs; only the panel reads upstreamMessage.
     super(`Native API request failed (${status})`);
     this.name = 'NativeError';
+    Object.defineProperty(this,'upstreamMessage',{value:upstreamMessage?.slice(0,2048),enumerable:false});
     this.code = code;
     this.status = status;
     Object.assign(this, nativeErrorPolicy(code, status));
@@ -180,7 +182,8 @@ export class NativeClient {
       let payload: unknown;
       const text = await this.#read(response, scope);
       try { payload = JSON.parse(text); } catch { /* Never expose upstream text. */ }
-      throw new NativeError(this.#errorCode(payload, 'request_failed'), response.status);
+      const explanation = object(payload) && object(payload.error) && typeof payload.error.message === 'string' ? payload.error.message : undefined;
+      throw new NativeError(this.#errorCode(payload, 'request_failed'), response.status, explanation);
     }
     return response;
   }

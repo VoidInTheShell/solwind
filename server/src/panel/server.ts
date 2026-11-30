@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -7,7 +8,7 @@ import { isIP } from 'node:net';
 import type { NativePort } from '../contract/native.ts';
 import type { ActionDispatcher, PanelStorePort, StorePort } from '../contract/store.ts';
 import type { Chat, Endpoint, Metrics, Overview, LogLine, Page, PageQuery, EndpointKey, GlobalKey, ValuePatch, Message, Send } from '../contract/panel-api.ts';
-import { messageDeliveries } from './messages.ts';
+import { messageDeliveries, projectMedia } from './messages.ts';
 import type { SendStatusResult } from '../contract/onebot.ts';
 import type { ActionRequest } from '../contract/onebot.ts';
 import { ManagerStorage, ManagerError, plain, shape, fail } from '../runtime/private-files.ts';
@@ -16,7 +17,7 @@ import { ManagerAuth } from './auth.ts';
 import { PanelClient } from './client.ts';
 import type { ClientRuntime } from './client.ts';
 import { PanelStreams } from './streams.ts';
-import { toEndpointDto, toEndpointLogDto, classifyPeerAndThread, toSendDtos } from './dto-mapper.ts';
+import { toEndpointDto, toEndpointLogDto, classifyPeerAndThread, toSendDtos, sendThreadNames } from './dto-mapper.ts';
 import type { EndpointRuntimeSnapshot } from './dto-mapper.ts';
 import { DEBUG_ACTIONS, UpstreamCallRecorder } from './debug-actions.ts';
 import { streamDebugUpload } from './multipart.ts';
@@ -27,6 +28,7 @@ export interface PanelOptions {
   metrics: () => Metrics | Promise<Metrics>;
   needsReview: () => Overview['needsReview'] | Promise<Overview['needsReview']>;
   messageRows?: () => Message[];
+  mediaLink?: (id: string, kind: NonNullable<Message['media']>['kind']) => string;
   sendStatus?: (endpoint: string, key: string) => Promise<SendStatusResult>;
   cancelSend?: (endpoint: string, key: string) => Promise<void>;
   chatRuntime?: (native: string) => { in24h: number };
@@ -86,6 +88,7 @@ export async function startPanel(options: PanelOptions) {
   };
   const endpoints = () => config.getEndpoints().map(ep => endpoint(ep['endpoints[].id']));
   const overview = async (): Promise<Overview> => ({ client: await client.state(), endpoints: endpoints(), metrics: await options.metrics(), needsReview: await options.needsReview() });
+  const syncs = new Map<string,{contacts:string;groups:string}>();
   async function chats(): Promise<Chat[]> {
     const rows: Chat[] = [], overrides = new Map(store.conversations().map(row => [row.native, row]));
     let cursor: string | null = null;
@@ -96,14 +99,33 @@ export async function startPanel(options: PanelOptions) {
         const classification = classifyPeerAndThread(item.peerId, { classification: item.classification, threadKind: item.kind });
         const num = store.peer(classification.kind === 'T02' || classification.kind === 'T03' ? 'group' : 'user', item.peerId).num;
         const override = overrides.get(item.id);
-        rows.push({ id: item.id, num, name: item.displayName ?? item.peerId, ...classification, lastAt: item.lastMessage?.createdAt ?? override?.last_inbound_at ?? '', in24h: options.chatRuntime?.(item.id).in24h ?? 0, forward: override?.forward ?? 'default' });
+        const projection = messages().filter(m => m.thread.id === item.id).sort((a,b) => b.at.localeCompare(a.at));
+        const latest = projection[0];
+        const in24h = options.chatRuntime?.(item.id).in24h ?? projection.filter(m => m.direction === 'incoming' && Date.parse(m.at) > Date.now()-86400000).length;
+        const group = classification.kind === 'T02' || classification.kind === 'T03' ? await native.group(item.peerId).catch(() => undefined) : undefined;
+        let members: number | undefined;
+        if (group) {
+          try {
+            let count = 0, memberCursor: string | null = null;
+            do { const page = await native.members(item.peerId,{cursor:memberCursor}); count += page.items.filter(m => !('deleted' in m)).length; memberCursor = page.nextCursor; } while (memberCursor);
+            members = count;
+          } catch { /* Missing group data leaves the field absent. */ }
+        }
+        const own = group ? (await native.account().catch(() => undefined))?.ownUsername : undefined;
+        const myRole = own && group?.ownerId === own ? 'owner' : own && group?.administratorIds?.includes(own) ? 'admin' : group?.isInGroup === true && group.ownerId !== null && group.administratorIds !== null ? 'member' : undefined;
+        rows.push({ ...(members === undefined ? {}:{members}),...(myRole ? {myRole}:{}),
+          ...(latest ? {lastMessage:{at:latest.at,...(latest.sender ? {sender:latest.sender.name}:{}),text:(latest.body || (latest.media?.kind ? `[${latest.media.kind}]` : '')).slice(0,120)}}:{}), id: item.id, num, name: item.displayName ?? item.peerId, ...classification, lastAt: item.lastMessage?.createdAt ?? latest?.at ?? override?.last_inbound_at ?? '', in24h: in24h || (override?.last_inbound_at && Date.parse(override.last_inbound_at) > Date.now()-86400000 ? 1 : 0), forward: override?.forward ?? 'default' });
       }
       cursor = page.nextCursor;
     } while (cursor);
     return rows;
   }
-  const sends = () => toSendDtos(store.sendIntents({offset:0,limit:Number.MAX_SAFE_INTEGER}).items);
-  const send = (id: string): Send => { const row = sends().find(row => row.id === id); if (!row) fail('not_found',404); return row; };
+  const sends = async () => {
+    const rows = store.sendIntents({offset:0,limit:Number.MAX_SAFE_INTEGER}).items;
+    const names = await sendThreadNames(native,rows,new Map(messages().map(m => [m.thread.id,m.thread.name])));
+    return toSendDtos(rows,names);
+  };
+  const send = async (id: string): Promise<Send> => { const row = (await sends()).find(row => row.id === id); if (!row) fail('not_found',404); return row; };
   const status = async (row: Send): Promise<SendStatusResult> => {
     const key = row.id.slice(row.endpoint.length+1);
     if (options.sendStatus) return options.sendStatus(row.endpoint,key);
@@ -112,6 +134,7 @@ export async function startPanel(options: PanelOptions) {
   };
   const messages = () => config.getGlobal('messageLog.enabled') ? (options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId')))
     .filter(m => config.getGlobal('messageLog.recordOutbound') || m.direction !== 'outgoing')
+    .map(m => m.media?.kind && options.mediaLink ? {...m,media:{...m.media,url:options.mediaLink(m.id,m.media.kind)}} : m)
     .map(m => messageDeliveries(config.getGlobal('messageLog.includeBody') ? {...m} : {...m,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store)) : [];
   let boundPort = port;
   const sessionBody = (req: IncomingMessage) => {
@@ -175,21 +198,29 @@ export async function startPanel(options: PanelOptions) {
       if (msg) {
         const id = decodeURIComponent(msg[1]), m = messages().find(m => m.id === id); if (!m) fail('not_found',404);
         const fresh = await native.message(id).catch(() => undefined);
-        if (fresh) { m.body = config.getGlobal('messageLog.includeBody') ? fresh.body ?? '' : ''; if (fresh.recall) m.kind = 'M21'; }
+        if (fresh) { m.body = config.getGlobal('messageLog.includeBody') ? fresh.body ?? '' : ''; if (fresh.recall) m.kind = 'M21'; const media = projectMedia(fresh); if (media) m.media = {...media,...(options.mediaLink ? {url:options.mediaLink(id,media.kind)}:{})}; }
         return json(res,{message:m,onebot:config.getGlobal('messageLog.includeBody') ? store.panelMessageEvent(config.getGlobal('upstream.accountId'),id,u.searchParams.get('endpoint') ?? undefined):null});
       }
       if (path === '/api/sends') {
-        const rows = sends().filter(s => (!u.searchParams.get('state') || s.state === u.searchParams.get('state') && !(u.searchParams.get('state') === 'needs_review' && s.detail?.startsWith('Manual review:'))) && (!u.searchParams.get('endpoint') || s.endpoint === u.searchParams.get('endpoint')));
+        const rows = (await sends()).filter(s => (!u.searchParams.get('state') || s.state === u.searchParams.get('state') && !(u.searchParams.get('state') === 'needs_review' && s.detail?.startsWith('Manual review:'))) && (!u.searchParams.get('endpoint') || s.endpoint === u.searchParams.get('endpoint')));
         rows.sort((a,b) => Number(b.state === 'needs_review')-Number(a.state === 'needs_review'));
         const result = paginate(rows,pageQuery(u)); return json(res,result);
       }
       const detail = /^\/api\/sends\/([^/]+)$/.exec(path);
-      if (detail) { const row = send(decodeURIComponent(detail[1])), current = await status(row); return json(res,{send:send(row.id),status:current}); }
+      if (detail) { const row = await send(decodeURIComponent(detail[1])), current = await status(row); return json(res,{send:await send(row.id),status:current}); }
       if (path === '/api/overview') return json(res,await overview());
       if (path === '/api/client') return json(res,await client.state());
       if (path === '/api/endpoints') return json(res,endpoints());
       if (path === '/api/config') return json(res,config.snapshot());
       if (path === '/api/about') return json(res,{ version: options.version ?? '0.1.0', node: process.version, uptimeSeconds: process.uptime(), platform: process.platform });
+      const sync = /^\/api\/chats\/sync\/([^/]+)$/.exec(path);
+      if (sync) {
+        const ids = syncs.get(decodeURIComponent(sync[1])); if (!ids) fail('not_found',404);
+        const [contacts,groups] = await Promise.all([native.operation(ids.contacts),native.operation(ids.groups)]);
+        const part = (op: typeof contacts) => ({state:op.state,...(plain(op.result) && typeof op.result.code === 'string' ? {code:op.result.code}:{})});
+        const states = [contacts.state,groups.state];
+        return json(res,{state:states.some(v => ['failed','cancelled'].includes(v)) ? 'failed' : states.every(v => v === 'succeeded') ? 'succeeded' : 'running',contacts:part(contacts),groups:part(groups)});
+      }
       if (path === '/api/chats') return json(res,paginate((await chats()).filter(c => !u.searchParams.get('kind') || c.kind === u.searchParams.get('kind')),pageQuery(u)));
       if (path === '/api/debug/actions') return json(res,DEBUG_ACTIONS);
       if (path === '/api/logs') return json(res,paginate(streams.logs.filter(l => logMatches(l,u)),pageQuery(u)));
@@ -224,14 +255,14 @@ export async function startPanel(options: PanelOptions) {
     const input = await body(req);
     const sendMutation = /^\/api\/sends\/([^/]+)\/(reconcile|review|cancel)$/.exec(path);
     if (sendMutation && method === 'POST') {
-      const row = send(decodeURIComponent(sendMutation[1])), key = row.id.slice(row.endpoint.length+1);
+      const row = await send(decodeURIComponent(sendMutation[1])), key = row.id.slice(row.endpoint.length+1);
       if (sendMutation[2] === 'review') {
         const b = shape(input,['resolution']); if (b.resolution !== 'sent' && b.resolution !== 'not_sent') fail('invalid_request',400);
-        store.reviewSend(row.endpoint,key,b.resolution); return json(res,send(row.id));
+        store.reviewSend(row.endpoint,key,b.resolution); return json(res,await send(row.id));
       }
       shape(input,[]);
-      if (sendMutation[2] === 'cancel') { if (!options.cancelSend) fail('upstream_failed',502); await options.cancelSend(row.endpoint,key); return json(res,send(row.id)); }
-      const current = await status(row); return json(res,{send:send(row.id),status:current});
+      if (sendMutation[2] === 'cancel') { if (!options.cancelSend) fail('upstream_failed',502); await options.cancelSend(row.endpoint,key); return json(res,await send(row.id)); }
+      const current = await status(row); return json(res,{send:await send(row.id),status:current});
     }
     if (path === '/api/session/logout' && method === 'POST') { shape(input,[]); res.setHeader('Set-Cookie',auth.logout(session)); return json(res,{ authenticated:false }); }
     if (path === '/api/session/password' && method === 'POST') { res.setHeader('Set-Cookie',await auth.change(input,req.socket.remoteAddress ?? '')); return json(res,{ authenticated:false }); }
@@ -249,7 +280,9 @@ export async function startPanel(options: PanelOptions) {
     }
     if (path === '/api/chats/sync' && method === 'POST') {
       shape(input,[]); const [contacts,groups] = await Promise.all([native.syncContacts(),native.syncGroups()]);
-      return json(res,{ operationId:contacts.id || groups.id },202);
+      const operationId = randomUUID(); syncs.set(operationId,{contacts:contacts.id,groups:groups.id});
+      while (syncs.size > 100) syncs.delete(syncs.keys().next().value!);
+      return json(res,{ operationId },202);
     }
     const chat = /^\/api\/chats\/([^/]+)$/.exec(path);
     if (chat && method === 'PATCH') {
@@ -302,7 +335,7 @@ export async function startPanel(options: PanelOptions) {
       const nativeError = plain(error) ? error : error instanceof Error ? error as Error & { status?: unknown; code?: unknown } : {};
       const nativeStatus = 'status' in nativeError && typeof nativeError.status === 'number' && nativeError.status >= 400 && nativeError.status <= 599 ? nativeError.status : 502;
       const code = known ? error.code : error instanceof URIError || error instanceof SyntaxError ? 'invalid_request' : 'code' in nativeError && typeof nativeError.code === 'string' ? nativeError.code : 'upstream_failed';
-      json(res,{ error:{ code,wording:error instanceof ConfigError ? error.wording : code,...(error instanceof ConfigError && error.fields ? { fields:error.fields } : {}) } },known ? error.status : code === 'invalid_request' ? 400 : nativeStatus);
+      json(res,{ error:{ code,...('upstreamMessage' in nativeError && typeof nativeError.upstreamMessage === 'string' ? {message:nativeError.upstreamMessage}:{}),wording:error instanceof ConfigError ? error.wording : code,...(error instanceof ConfigError && error.fields ? { fields:error.fields } : {}) } },known ? error.status : code === 'invalid_request' ? 400 : nativeStatus);
     });
     if (['GET','HEAD'].includes(req.method ?? '')) void run(); else { mutation = mutation.then(run,run).then(() => undefined); }
   });

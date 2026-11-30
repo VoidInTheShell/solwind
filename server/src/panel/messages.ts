@@ -1,19 +1,28 @@
 import type { NativeMessage } from '../contract/native.ts';
 import type { Message, Delivery } from '../contract/panel-api.ts';
 import type { StorePort, PanelStorePort, PreparedInbound } from '../contract/store.ts';
+import { isMentioningSelf } from '../message/index.ts';
 import { classifyPeerAndThread } from './dto-mapper.ts';
 
 const TYPES: Record<number,string> = { 1:'M01',3:'M02',34:'M03',42:'M04',43:'M05',47:'M06',48:'M07',10000:'M19',10002:'M20' };
 const APPS: Record<number,string> = { 1:'M08',3:'M09',4:'M09',5:'M09',6:'M10',8:'M11',17:'M12',19:'M13',40:'M14',51:'M15',57:'M16',74:'M17',87:'M18' };
-export function projectMessage(m: NativeMessage, store: Pick<StorePort,'peer'|'message'>, includeBody: boolean, prepared?: PreparedInbound): Message {
+export function projectMessage(m: NativeMessage, store: Pick<StorePort,'peer'|'message'>, includeBody: boolean, prepared?: PreparedInbound, ownUsername = ''): Message {
   const thread = classifyPeerAndThread(m.threadId), group = thread.kind === 'T02' || thread.kind === 'T03';
   const sender = m.senderId;
-  const kind = m.recall ? 'M21' : m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
+  const senderName = prepared?.member?.roomDisplayName || prepared?.member?.displayName || prepared?.contact?.displayName || prepared?.contact?.nickname || prepared?.member?.nickname || sender;
+  const media = projectMedia(m);
+  const recall = prepared?.event.kind === 'message.recalled' ? prepared.event.data : undefined;
+  const kind = m.recall || prepared?.event.kind === 'message.recalled' ? 'M21' : m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
   return { id:m.id,num:store.message(m.accountId,m.id,{threadId:m.threadId,serverId:m.serverId}).num,
     at:m.createdAt ?? prepared?.event.createdAt ?? '',kind,
-    thread:{id:m.threadId,num:store.peer(group ? 'group':'user',m.threadId).num,name:prepared?.group?.name ?? m.threadId,...thread},
-    sender:sender ? {id:sender,num:store.peer('user',sender).num,name:prepared?.contact?.nickname ?? sender,peer:classifyPeerAndThread(sender).peer}:null,
+    thread:{id:m.threadId,num:store.peer(group ? 'group':'user',m.threadId).num,name:prepared?.group?.displayName || prepared?.group?.name || (!group && prepared?.contact?.username === m.threadId ? prepared.contact.displayName || prepared.contact.nickname : '') || m.threadId,...thread},
+    sender:sender ? {id:sender,num:store.peer('user',sender).num,name:senderName || sender,peer:classifyPeerAndThread(sender).peer}:null,
     direction:m.direction === 'incoming' || m.direction === 'outgoing' ? m.direction:null,
+    ...(m.mentions.state === 'known' ? {mentionsSelf:isMentioningSelf(m,ownUsername)}:{}),
+    ...(media ? {media}:{}),
+    ...(typeof recall?.operatorId === 'string' && recall.operatorId ? {recalledBy:recall.operatorId}:{}),
+    ...(includeBody && m.quote ? {quote:{name:m.quote.senderName || m.quote.senderId || '',text:m.quote.embeddedText ?? ''}}:{}),
+    ...(includeBody && m.type === 49 && [19,40].includes(m.appMessageType ?? 0) && m.body ? {forward:{title:m.body.split('\n')[0],lines:m.body.split('\n').slice(1)}}:{}),
     body:includeBody ? m.body ?? '' : '', deliveries:[],
     ...(includeBody && m.link ? {link:{title:m.link.title ?? '',desc:m.link.description ?? '',source:m.link.sourceName ?? ''}}:{}),
     ...(includeBody && m.location ? {location:{name:m.location.name ?? '',address:m.location.address ?? '',lat:m.location.latitude,lng:m.location.longitude}}:{}),
@@ -25,4 +34,19 @@ export function messageDeliveries(message: Message, accountId: string, store: Pa
     state:row.state === 'accepted' || row.state === 'delivered' ? 'delivered' : row.state === 'filtered' ? 'filtered' : row.state === 'pending' ? 'pending':'unknown',
     ...(row.reason ? {reason:row.reason}:{})}));
   return {...message,deliveries};
+}
+
+/** NativeMessage.media is untyped upstream; narrow only the display fields here. */
+export function projectMedia(m: NativeMessage): Message['media'] {
+  const kind = m.type === 3 || m.type === 47 ? 'image' : m.type === 34 ? 'voice' : m.type === 43 ? 'video' : m.type === 49 && m.appMessageType === 6 ? 'file' : undefined;
+  if (!kind) return undefined;
+  const assets = m.media.filter((v): v is Record<string,unknown> => typeof v === 'object' && v !== null && !Array.isArray(v));
+  const matching = assets.filter(v => v.kind === kind || kind === 'image' && v.kind === 'sticker');
+  const asset = matching.find(v => v.state === 'available') ?? matching[0];
+  const size = asset?.byteLength ?? asset?.advertisedByteLength;
+  const duration = asset?.durationMs ?? asset?.durationSeconds;
+  return {kind,state:typeof asset?.state === 'string' ? asset.state : 'unknown',
+    ...(typeof size === 'number' ? {size:`${size} B`}:{}),
+    ...(typeof duration === 'number' ? {duration:`${asset?.durationMs != null ? duration / 1000 : duration} s`}:{}),
+    ...(typeof asset?.filename === 'string' ? {name:asset.filename}:{})};
 }

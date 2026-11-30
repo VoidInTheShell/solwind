@@ -47,7 +47,7 @@ async function fixture(t: test.TestContext) {
     assert.equal(r.status,200); cookie = r.headers.get('set-cookie')!.split(';')[0]; csrf = (await r.json()).csrfToken;
     assert.match(r.headers.get('set-cookie')!,/HttpOnly; SameSite=Strict; Path=\//);
   }
-  return { ...panel,dir,root,config,calls,request,bootstrap,origin,setUnavailable:() => {available=false;},get cookie() {return cookie;},get csrf(){return csrf;} };
+  return { ...panel,native,options,dir,root,config,calls,request,bootstrap,origin,setUnavailable:() => {available=false;},get cookie() {return cookie;},get csrf(){return csrf;} };
 }
 
 test('panel auth boundary, fresh initialization, logout and password invalidate sessions',async t => {
@@ -123,4 +123,30 @@ test('browser multipart upload is streamed to private staging, upstream limits a
   assert.equal(r.status,201); assert.match((await r.json()).file,/^file:/);
   const large = new FormData(); large.append('file',new Blob(['x'.repeat(201)]),'fixture.txt');
   assert.equal((await fetch(f.origin+'/api/debug/upload',{method:'POST',headers:{cookie:f.cookie,origin:f.origin,'x-csrf-token':f.csrf},body:large})).status,413);
+});
+
+
+test('C3 chat reads include recorded activity, previews, group metadata and both sync operations',async t => {
+  const f = await fixture(t); await f.bootstrap();
+  f.native.threads = async () => ({items:[{id:'fixture_room@chatroom',peerId:'fixture_room@chatroom',displayName:'Fixture room',kind:'group',classification:null,lastMessage:null}],nextCursor:null}) as Awaited<ReturnType<NativePort['threads']>>;
+  f.native.group = async () => ({ownerId:'wxid_fixture_self',administratorIds:[],isInGroup:true}) as Awaited<ReturnType<NativePort['group']>>;
+  f.native.members = async () => ({items:[{id:'wxid_fixture_member'}],nextCursor:null}) as Awaited<ReturnType<NativePort['members']>>;
+  f.options.messageRows = () => [{id:'fixture_preview',num:12,at:new Date().toISOString(),kind:'M01',thread:{id:'fixture_room@chatroom',num:13,name:'Fixture room',kind:'T02',peer:'P01'},sender:{id:'wxid_fixture_member',num:14,name:'Fixture member',peer:'P01'},body:'Fixture preview',direction:'incoming',deliveries:[]}];
+  const config = f.config;
+  await config.patchGlobal(config.revision,{'messageLog.enabled':true,'messageLog.includeBody':true});
+  const chat = (await (await f.request('/api/chats')).json()).items[0];
+  assert.equal(chat.in24h,1); assert.equal(chat.members,1); assert.equal(chat.myRole,'owner');
+  assert.equal(chat.lastMessage.sender,'Fixture member'); assert.equal(chat.lastMessage.text,'Fixture preview');
+  let groupState = 'running';
+  const polled: string[] = [];
+  f.native.operation = async id => { polled.push(id); return {id,state:id === 'group_op' ? groupState : 'succeeded',result:groupState === 'failed' ? {code:'fixture_sync_failed'}:{}} as Awaited<ReturnType<NativePort['operation']>>; };
+  const sync = await (await f.request('/api/chats/sync','POST',{})).json();
+  assert.notEqual(sync.operationId,'op_fixture');
+  const url = '/api/chats/sync/'+sync.operationId;
+  assert.equal((await (await f.request(url)).json()).state,'running');
+  groupState = 'succeeded'; assert.equal((await (await f.request(url)).json()).state,'succeeded');
+  groupState = 'failed'; const failed = await (await f.request(url)).json();
+  assert.equal(failed.state,'failed'); assert.equal(failed.groups.code,'fixture_sync_failed');
+  assert.ok(polled.includes('op_fixture') && polled.includes('group_op'));
+  assert.equal((await f.request('/api/chats/sync/missing')).status,404);
 });

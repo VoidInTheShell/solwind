@@ -1,6 +1,6 @@
 import type { EndpointFlatValues } from '../config/store.ts';
 import type { TransportKind } from '../contract/config.ts';
-import type { PeerClassification } from '../contract/native.ts';
+import type { NativePort, PeerClassification } from '../contract/native.ts';
 import type { EndpointLogRow, SendIntentRow } from '../contract/store.ts';
 import type { Chat, Endpoint, EndpointKind, EndpointLog, Send } from '../contract/panel-api.ts';
 
@@ -250,11 +250,38 @@ export function toSendDtos(rows: SendIntentRow[], threadNames?: ReadonlyMap<stri
       endpoint: first.endpoint_id,
       action: first.action,
       thread: threadNames?.get(first.thread_id) ?? first.thread_id,
-      summary: `${first.action}`,
+      summary: sendSummary(parts),
       parts: parts.length,
       state,
       ...(detail ? { detail } : {}),
     });
   }
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+/** The ledger payload is the normalized native request, not the OneBot action. */
+function sendSummary(parts: SendIntentRow[]): string {
+  return parts.map(part => {
+    try {
+      const value: unknown = JSON.parse(part.payload);
+      if (typeof value !== 'object' || value === null) return '';
+      if ('text' in value && typeof value.text === 'string') return value.text;
+      if ('kind' in value && typeof value.kind === 'string') return `[${value.kind}]`;
+    } catch { /* A disposable preview never blocks ledger reads. */ }
+    return '';
+  }).filter(Boolean).join(' ').slice(0, 120);
+}
+
+export async function sendThreadNames(native: NativePort, rows: SendIntentRow[], names = new Map<string,string>()): Promise<Map<string,string>> {
+    await Promise.all([...new Set(rows.map(r => r.thread_id))].filter(id => !names.has(id) || names.get(id) === id).map(async id => {
+      const peer = classifyPeerAndThread(id);
+      if (peer.kind === 'T02' || peer.kind === 'T03') {
+        const group = await native.group(id).catch(() => undefined);
+        names.set(id,group?.displayName || group?.name || id);
+      } else {
+        const contact = await native.contact(id).catch(() => undefined);
+        names.set(id,contact?.displayName || contact?.nickname || id);
+      }
+    }));
+  return names;
 }

@@ -18,12 +18,12 @@ import { Intake } from '../pipeline/intake.ts';
 import { startEndpointDelivery } from '../transport/contract-endpoint.ts';
 import { startPanel } from '../panel/server.ts';
 import { PanelStreams } from '../panel/streams.ts';
-import { toSendDtos, toEndpointDto } from '../panel/dto-mapper.ts';
+import { toSendDtos, toEndpointDto, sendThreadNames } from '../panel/dto-mapper.ts';
 import { traceNativePort, UpstreamCallRecorder, DEBUG_ACTIONS } from '../panel/debug-actions.ts';
 import { startBundledNative } from './bundled-native.ts';
 import { atomicPrivate, readPrivate, privateDir } from './private-files.ts';
 import { MediaService } from '../media/service.ts';
-import { projectMessage } from '../panel/messages.ts';
+import { projectMessage, projectMedia } from '../panel/messages.ts';
 import { safeAvatar } from '../panel/avatar.ts';
 
 export interface RuntimeOptions {
@@ -210,11 +210,27 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     const converter = new TextEventConverter(native, store, binding, media);
     const panelConverter: import('../contract/store.ts').EventConverter = {
       async prepare(event) {
+        // A recall still updates the disposable view if upstream has already removed the body.
+        if (effective.messageLog.enabled && event.kind === 'message.recalled') {
+          const id = event.data.messageId ?? store.findMessage(binding.accountId,{threadId:event.data.threadId,serverId:event.data.serverId})?.native;
+          const previous = id ? effective.messageLog.persist ? store.panelMessage(binding.accountId,id) : messageRing.get(id) : undefined;
+          if (previous) {
+            const recalled = {...previous,kind:'M21',...(typeof event.data.operatorId === 'string' ? {recalledBy:event.data.operatorId}:{})};
+            if (effective.messageLog.persist) store.recordPanelMessage(binding.accountId,recalled,effective.messageLog.maxEntries);
+            else messageRing.set(previous.id,recalled);
+          }
+        }
         const prepared = await converter.prepare(event);
         const m = prepared.message;
         if (effective.messageLog.enabled && m && (m.direction !== 'outgoing' || effective.messageLog.recordOutbound)) {
           try {
-            const projected = projectMessage(m,store,effective.messageLog.includeBody,prepared);
+            const assets = projectMedia(m) ? await native.media(m.id).catch(() => undefined) : undefined;
+            const projected = projectMessage(assets ? {...m,media:[...assets.items,...m.media]} : m,store,effective.messageLog.includeBody,prepared,binding.ownUsername);
+            const previous = effective.messageLog.persist ? store.panelMessage(m.accountId,m.id) : messageRing.get(m.id);
+            if (previous && (event.kind === 'message.recalled' || m.recall)) {
+              projected.thread = previous.thread; projected.sender = previous.sender;
+              projected.recalledBy = event.kind === 'message.recalled' && typeof event.data.operatorId === 'string' ? event.data.operatorId : previous.recalledBy;
+            }
             if (effective.messageLog.persist) store.recordPanelMessage(m.accountId,projected,effective.messageLog.maxEntries);
             else {
               messageRing.delete(m.id); messageRing.set(m.id,projected);
@@ -241,7 +257,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       onCommitted: ids => { for (const id of ids) void deliveries.get(id)?.delivery.flush().catch(() => log('delivery_failed', 'warn')); },
       connectedClients: id => deliveries.get(id)?.delivery.connectedClients() ?? 0 });
     await updateDeliveries(effective);
-    panel = await startPanel({ dataDir: root, config, native, dispatcher, store, recorder, streams, mediaRoute: (req, res) => media.route(req, res),
+    panel = await startPanel({ publicOrigin: panelPublicOrigin(effective.media.proxy.publicBaseUrl,config.snapshot().automatic?.['media.proxy.publicBaseUrl']?.value),
+      mediaLink: (id,kind) => media.link({messageId:id,kind:kind!}), dataDir: root, config, native, dispatcher, store, recorder, streams, mediaRoute: (req, res) => media.route(req, res),
       messageRows: () => effective.messageLog.persist ? store.panelMessages(binding.accountId).slice(0,effective.messageLog.maxEntries) : [...messageRing.values()].reverse().slice(0,effective.messageLog.maxEntries),
       sendStatus: (endpoint,key) => actions.inspect(endpoint,key),
       cancelSend: async (endpoint,key) => {
@@ -251,7 +268,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           actions.record(row,response);
         }
       },
-      bootstrapToken: options.bootstrapToken, metrics, needsReview: () => toSendDtos(store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items),
+      bootstrapToken: options.bootstrapToken, metrics, needsReview: async () => { const rows = store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items; return toSendDtos(rows,await sendThreadNames(native,rows)); },
       endpointRuntime: id => ({ state: !effective.endpoints.find(ep => ep.id === id)?.enabled ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }),
       runtime: { state, restart, skipToLatest: async () => { await intake!.skipToLatest(); },
         avatar: async id => {
@@ -278,7 +295,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
             const id = flat['endpoints[].id'];
             streams.state({ event: 'endpoint', data: toEndpointDto(flat, { state: !flat['endpoints[].enabled'] ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }) });
           }
-          for (const send of toSendDtos(store.sendIntents({ offset: 0, limit: 100 }).items)) streams.state({ event: 'send', data: send });
+          const sendRows = store.sendIntents({ offset: 0, limit: 100 }).items;
+          for (const send of toSendDtos(sendRows,await sendThreadNames(native,sendRows))) streams.state({ event: 'send', data: send });
         }
       })().catch(() => log('state_refresh_failed', 'warn')).finally(() => { polling = false; });
     }, upstream.statusIntervalMs);
@@ -297,4 +315,9 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     for (const { delivery } of deliveries.values()) await delivery.close();
     await supervisor?.close(); store.close(); throw error;
   }
+}
+
+/** The configured public media URL also declares the trusted panel origin. */
+export function panelPublicOrigin(publicBaseUrl: string, automatic?: string): string | undefined {
+  return publicBaseUrl && publicBaseUrl !== automatic ? new URL(publicBaseUrl).origin : undefined;
 }
