@@ -14,7 +14,7 @@ import {
   Video,
 } from "lucide-react";
 import { messageKind } from "@/lib/catalog";
-import type { Message } from "@/lib/mock";
+import type { Message } from "@/lib/types";
 import { StateBadge } from "@/components/common";
 import { cn } from "@/lib/utils";
 

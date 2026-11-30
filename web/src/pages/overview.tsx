@@ -22,13 +22,20 @@ function ChainNode({ title, sub, level, href }: { title: string; sub: React.Reac
   );
 }
 
-function Stat({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: "review" | "error" }) {
-  return (
-    <div className="min-w-0 rounded-lg border bg-card px-3.5 py-3">
+function Stat({ label, value, hint, tone, href }: { label: string; value: string; hint?: string; tone?: "review" | "error"; href?: string }) {
+  const body = (
+    <>
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className={cn("mt-1 text-xl font-semibold tabular", tone === "review" && "text-review", tone === "error" && "text-error")}>{value}</div>
       {hint && <div className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</div>}
-    </div>
+    </>
+  );
+  return href ? (
+    <a href={href} className="block min-w-0 rounded-lg border bg-card px-3.5 py-3 transition-colors hover:bg-accent/50">
+      {body}
+    </a>
+  ) : (
+    <div className="min-w-0 rounded-lg border bg-card px-3.5 py-3">{body}</div>
   );
 }
 
@@ -57,7 +64,7 @@ export function OverviewPage() {
       level: "review" as Level,
       text: `${s.thread} 的一次发送结果未知`,
       detail: s.detail ?? "",
-      href: "#/sends",
+      href: "#/sends?state=needs_review",
       action: "去核对",
     })),
     ...enabled
@@ -161,7 +168,7 @@ export function OverviewPage() {
         <Stat label="已转发" value={fmtNum(metrics.forwarded24h)} hint="至少投递到一个端点" />
         <Stat label="被策略过滤" value={fmtNum(metrics.filtered24h)} hint="公众号、白名单外、未 @" />
         <Stat label="后端调用" value={fmtNum(metrics.outbound24h)} hint="发送、查询等 action" />
-        <Stat label="结果未知" value={String(metrics.needsReview)} hint="需人工核对" tone={metrics.needsReview ? "review" : undefined} />
+        <Stat label="结果未知" value={String(metrics.needsReview)} hint="需人工核对" tone={metrics.needsReview ? "review" : undefined} href="#/sends?state=needs_review" />
         <Stat label="失败" value={String(metrics.failed24h)} hint="被拒绝或上游失败" tone={metrics.failed24h ? "error" : undefined} />
       </section>
 

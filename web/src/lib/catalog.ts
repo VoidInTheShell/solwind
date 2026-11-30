@@ -128,7 +128,8 @@ export const ROLE_LABEL: Record<string, string> = {
 // 状态枚举 S01–S08 → 语义级别
 export const STATE_LEVEL: Record<string, Record<string, Level>> = {
   media: { pending: "progress", available: "ok", expired: "warn", unsupported: "neutral" },
-  send: { queued: "progress", submitting: "progress", accepted: "ok", failed: "error", needs_review: "review", cancelled: "neutral" },
+  // 发送记录汇总状态 + 上游 send-status 的分段状态（prepared/inflight/running/conflict）
+  send: { queued: "progress", prepared: "progress", submitting: "progress", inflight: "progress", running: "progress", accepted: "ok", failed: "error", conflict: "error", needs_review: "review", cancelled: "neutral" },
   operation: { queued: "progress", running: "progress", succeeded: "ok", failed: "error", cancelled: "neutral", needs_review: "review", awaiting_scan: "waiting", awaiting_approval: "waiting" },
   pipeline: { running: "ok", backpressure: "warn", cursor_expired: "error", identity_mismatch: "error" },
   endpoint: { connected: "ok", connecting: "progress", reconnecting: "progress", disabled: "neutral", auth_failed: "error", error: "error", listening: "ok" },
@@ -145,6 +146,9 @@ export const STATE_LABEL: Record<string, string> = {
   accepted: "已受理",
   failed: "失败",
   needs_review: "需核对",
+  prepared: "已准备",
+  inflight: "上游处理中",
+  conflict: "幂等键冲突",
   cancelled: "已取消",
   running: "运行中",
   succeeded: "成功",

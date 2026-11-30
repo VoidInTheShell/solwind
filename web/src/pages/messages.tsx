@@ -1,21 +1,74 @@
 import * as React from "react";
-import { ArrowDownToLine, ChevronLeft, Filter, Pause, Play, Search, Send as SendIcon, Truck } from "lucide-react";
+import { ArrowDownToLine, ChevronLeft, Filter, Loader2, Pause, Play, Search, Send as SendIcon, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { CopyText, KV, Mono, StateBadge, fmtTime } from "@/components/common";
+import { CopyText, KV, LoadError, Loading, Mono, StateBadge, fmtNum, fmtTime } from "@/components/common";
 import { MessageContent } from "@/components/message-content";
 import { Avatar } from "@/components/badges";
 import { FILTER_CATEGORY_LABEL, MESSAGE_KINDS, ROLE_LABEL, messageKind, peerKind, threadKind, type FilterCategory } from "@/lib/catalog";
-import { account, chats, endpoints, messages, type Chat, type Message } from "@/lib/mock";
+import type { Chat, ConfigSnapshot, Message, MessageQuery, OneBotEvent, Page } from "@/lib/types";
+import { api, seg, useQuery } from "@/lib/api";
+import { useAccount, useEndpoints } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
-const epName = (id: string) => endpoints.find((e) => e.id === id)?.name ?? id;
+/** 端点名：取状态流里的端点列表，找不到（已删除）就显示原 id。 */
+function useEpName() {
+  const endpoints = useEndpoints();
+  return (id: string) => endpoints.find((e) => e.id === id)?.name ?? id;
+}
+
+/** 后端 messageLog 设置：决定消息页是否有数据、是否带正文。 */
+interface LogPolicy {
+  enabled: boolean;
+  maxEntries: number;
+  includeBody: boolean;
+}
+
+const PAGE = 50 as const;
+/** 消息没有推送流：自动刷新时定期重取最新一页。 */
+const POLL_MS = 5000;
+const SETTINGS_HREF = "#/system?cat=data&sec=message-log";
+
+/** 界面偏好只存在浏览器（同设置页的 solwind.preferences）。 */
+function autoRefreshPref(): boolean {
+  try {
+    const v = (JSON.parse(localStorage.getItem("solwind.preferences") ?? "{}") as Record<string, unknown>)["preferences.messageLog.autoRefresh"];
+    return typeof v === "boolean" ? v : true;
+  } catch {
+    return true;
+  }
+}
+
+/** 按时间正序合并，同 id 以新取到的为准（投递状态会变）。 */
+function merge(list: Message[], incoming: Message[]) {
+  const map = new Map(list.map((m) => [m.id, m]));
+  for (const m of incoming) map.set(m.id, m);
+  return [...map.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+}
+
+/** OneBot 事件里的媒体段链接（image/record/video/file 的 data.url）。 */
+function mediaLinks(ev: OneBotEvent | null): { type: string; url: string; name?: string }[] {
+  const segs: unknown = ev && "message" in ev ? (ev as { message?: unknown }).message : undefined;
+  if (!Array.isArray(segs)) return [];
+  const out: { type: string; url: string; name?: string }[] = [];
+  for (const s of segs as unknown[]) {
+    if (!s || typeof s !== "object") continue;
+    const { type, data } = s as { type?: unknown; data?: unknown };
+    if (typeof type !== "string" || !["image", "record", "video", "file"].includes(type) || !data || typeof data !== "object") continue;
+    const d = data as Record<string, unknown>;
+    if (typeof d.url === "string" && d.url) out.push({ type, url: d.url, ...(typeof d.name === "string" ? { name: d.name } : {}) });
+  }
+  return out;
+}
+const MEDIA_LABEL: Record<string, string> = { image: "图片", record: "语音", video: "视频", file: "文件" };
+const MEDIA_RENDERS = new Set(["image", "voice", "video", "file", "sticker"]);
 
 function DeliveryDots({ m }: { m: Message }) {
+  const epName = useEpName();
   if (m.direction === "outgoing") return <span className="text-xs text-muted-foreground">本账号发出</span>;
   if (m.deliveries.length === 0) return <span className="text-xs text-muted-foreground">不转发</span>;
   return (
@@ -27,40 +80,26 @@ function DeliveryDots({ m }: { m: Message }) {
   );
 }
 
-function toOneBot(m: Message) {
+function Detail({ base, policy, onClose }: { base: Message | null; policy: LogPolicy; onClose: () => void }) {
+  const epName = useEpName();
+  const [ep, setEp] = React.useState(ALL);
+  React.useEffect(() => setEp(ALL), [base?.id]);
+  const q = useQuery(
+    () => (base ? api.get<{ message: Message; onebot: OneBotEvent | null }>(`/api/messages/${seg(base.id)}`, { endpoint: ep === ALL ? undefined : ep }) : Promise.resolve(null)),
+    [base?.id, ep],
+  );
+  if (!base) return null;
+  // 详情接口会从上游刷新正文/撤回；取到前先显示列表里的那份
+  const m = q.data?.message ?? base;
+  const onebot = q.data ? q.data.onebot : null;
   const kind = messageKind(m.kind);
-  const isGroup = m.thread.kind === "T02" || m.thread.kind === "T03";
-  if (kind.category === "system" || kind.render === "unsupported") {
-    return {
-      time: Math.floor(new Date(m.at).getTime() / 1000),
-      self_id: 1847302915,
-      post_type: "notice",
-      notice_type: kind.render === "recalled" ? (isGroup ? "group_recall" : "friend_recall") : "wechat_system",
-      ...(isGroup ? { group_id: m.thread.num } : {}),
-      wechat: { kind: m.kind, thread: m.thread.id, text: m.body },
-    };
-  }
-  return {
-    time: Math.floor(new Date(m.at).getTime() / 1000),
-    self_id: 1847302915,
-    post_type: m.direction === "outgoing" ? "message_sent" : "message",
-    message_type: isGroup ? "group" : "private",
-    sub_type: isGroup ? "normal" : m.sender?.peer === "P01" ? "friend" : "other",
-    message_id: m.num,
-    ...(isGroup ? { group_id: m.thread.num } : {}),
-    user_id: m.sender?.num,
-    message: [{ type: kind.onebot.split(/[ (+]/)[0], data: kind.render === "text" ? { text: m.body } : { summary: m.body } }],
-    raw_message: m.body,
-    sender: m.sender
-      ? { user_id: m.sender.num, nickname: m.sender.name, ...(isGroup ? { card: m.sender.card ?? "", role: m.sender.role ?? "member" } : {}) }
-      : undefined,
-    wechat: { kind: m.kind, message_id: m.id, thread: m.thread.id, user: m.sender?.id },
-  };
-}
-
-function Detail({ m, onClose }: { m: Message | null; onClose: () => void }) {
-  if (!m) return null;
-  const kind = messageKind(m.kind);
+  const links = mediaLinks(onebot);
+  const eventEmpty =
+    m.deliveries.length === 0
+      ? "这条消息没有推送给任何端点，没有 OneBot 事件。"
+      : !policy.includeBody
+        ? "按设置不记录消息正文，面板不保留 OneBot 事件。"
+        : `${ep === ALL ? "端点" : epName(ep)}收到的 OneBot 事件已不再保留（投递完成后按队列策略清理）。`;
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
       <SheetContent>
@@ -91,10 +130,29 @@ function Detail({ m, onClose }: { m: Message | null; onClose: () => void }) {
                   ["会话", <>{m.thread.name} <span className="text-muted-foreground">· {threadKind(m.thread.kind).name}</span></>],
                   ["会话 ID", <CopyText value={m.thread.id} />],
                   ["OneBot 会话号", <CopyText value={String(m.thread.num)} />],
-                  ["发送者", m.sender ? <>{m.sender.card || m.sender.name} <span className="text-muted-foreground">· {peerKind(m.sender.peer).name}{m.sender.role ? ` · ${ROLE_LABEL[m.sender.role]}` : ""}</span></> : "系统"],
+                  ["发送者", m.sender ? <>{m.sender.card || m.sender.name} <span className="text-muted-foreground">· {peerKind(m.sender.peer).name}{m.sender.role ? ` · ${ROLE_LABEL[m.sender.role] ?? m.sender.role}` : ""}</span></> : "系统"],
                   ...(m.sender ? ([["发送者 ID", <CopyText value={m.sender.id} />], ["OneBot 用户号", <CopyText value={String(m.sender.num)} />]] as [React.ReactNode, React.ReactNode][]) : []),
                   ["消息 ID", <CopyText value={m.id} />],
                   ["OneBot 消息号", <CopyText value={String(m.num)} />],
+                  ...(MEDIA_RENDERS.has(kind.render) || links.length
+                    ? ([
+                        [
+                          "媒体链接",
+                          links.length ? (
+                            <span className="flex flex-col gap-0.5">
+                              {links.map((l) => (
+                                <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="truncate font-mono text-xs text-primary underline-offset-4 hover:underline">
+                                  {MEDIA_LABEL[l.type]}
+                                  {l.name ? ` · ${l.name}` : ""} · {l.url}
+                                </a>
+                              ))}
+                            </span>
+                          ) : (
+                            "—"
+                          ),
+                        ],
+                      ] as [React.ReactNode, React.ReactNode][])
+                    : []),
                   ["OneBot 表示", <Mono>{kind.onebot}</Mono>],
                   ["出站支持", kind.outbound],
                 ]}
@@ -115,8 +173,31 @@ function Detail({ m, onClose }: { m: Message | null; onClose: () => void }) {
                 </ul>
               )}
             </TabsContent>
-            <TabsContent value="onebot">
-              <pre className="overflow-x-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">{JSON.stringify(toOneBot(m), null, 2)}</pre>
+            <TabsContent value="onebot" className="flex flex-col gap-3">
+              {m.deliveries.length > 1 && (
+                <Select value={ep} onValueChange={setEp}>
+                  <SelectTrigger aria-label="查看哪个端点收到的事件" className="w-full sm:w-56">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>任一端点</SelectItem>
+                    {m.deliveries.map((d) => (
+                      <SelectItem key={d.endpoint} value={d.endpoint}>
+                        {epName(d.endpoint)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {!q.data && q.loading ? (
+                <Loading />
+              ) : !q.data && q.error ? (
+                <LoadError error={q.error} onRetry={q.reload} />
+              ) : onebot ? (
+                <pre className="overflow-x-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">{JSON.stringify(onebot, null, 2)}</pre>
+              ) : (
+                <p className="py-8 text-center text-sm text-muted-foreground">{eventEmpty}</p>
+              )}
             </TabsContent>
           </Tabs>
         </SheetBody>
@@ -131,19 +212,26 @@ function Detail({ m, onClose }: { m: Message | null; onClose: () => void }) {
 const ALL = "__all__";
 const CATS: (FilterCategory | "all")[] = ["all", "chat", "system", "unsupported"];
 
-const lastOf = (threadId: string) => messages.filter((m) => m.thread.id === threadId).sort((a, b) => b.at.localeCompare(a.at))[0];
+const CHAT_PAGE = 50 as const;
 
-function ChatList({ cur, onPick }: { cur: string; onPick: (id: string) => void }) {
+function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | null) => void; allTotal: number | null }) {
+  const account = useAccount();
   const [q, setQ] = React.useState("");
-  const list = chats
-    .filter((c) => !q || `${c.name}${c.id}${c.num}`.toLowerCase().includes(q.toLowerCase()))
-    .sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-  const Item = ({ id, title, sub, time, badge, forward, count, avatar }: { id: string; title: string; sub: string; time?: string; badge?: string; forward?: Chat["forward"]; count?: number; avatar: React.ReactNode }) => {
+  const [query, setQuery] = React.useState("");
+  React.useEffect(() => {
+    const t = setTimeout(() => setQuery(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  const data = useQuery(() => api.get<Page<Chat>>("/api/chats", { page: 1, pageSize: CHAT_PAGE, q: query, sort: "lastAt", order: "desc" }), [query]);
+  const list = data.data?.items ?? [];
+  const total = data.data?.total ?? 0;
+  const self = account?.nickname || "本账号";
+  const Item = ({ id, title, sub, time, badge, forward, count, avatar, onClick }: { id: string; title: string; sub: string; time?: string; badge?: string; forward?: Chat["forward"]; count?: number | null; avatar: React.ReactNode; onClick: () => void }) => {
     const active = id === cur;
     return (
       <button
         type="button"
-        onClick={() => onPick(id)}
+        onClick={onClick}
         className={cn(
           "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors",
           active ? "bg-primary text-primary-foreground shadow-sm" : "hover:bg-accent",
@@ -164,7 +252,7 @@ function ChatList({ cur, onPick }: { cur: string; onPick: (id: string) => void }
                 title={forward === "off" ? "从不转发" : forward === "on" ? "总是转发" : "按端点策略"}
               />
             )}
-            {count != null && <span className={cn("shrink-0 text-[11px] tabular", active ? "opacity-80" : "text-muted-foreground", forward && "ml-0")}>{count}</span>}
+            {count != null && <span className={cn("shrink-0 text-[11px] tabular", active ? "opacity-80" : "text-muted-foreground", forward && "ml-0")}>{fmtNum(count)}</span>}
           </span>
         </span>
       </button>
@@ -180,29 +268,34 @@ function ChatList({ cur, onPick }: { cur: string; onPick: (id: string) => void }
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         <div className="px-1.5 pt-1 pb-2 text-xs font-medium text-muted-foreground">账号</div>
-        <Item id={ALL} title="全部消息" sub={`${account.nickname} 收发的所有消息`} avatar={<Avatar name={account.nickname} self />} count={messages.length} />
+        <Item id={ALL} title="全部消息" sub={`${self} 收发的所有消息`} avatar={<Avatar name={self} self />} count={allTotal} onClick={() => onPick(null)} />
         <div className="flex items-center justify-between px-1.5 pt-4 pb-2 text-xs font-medium text-muted-foreground">
           <span>会话</span>
-          <span className="tabular">{list.length}</span>
+          <span className="tabular">{data.data ? fmtNum(total) : ""}</span>
         </div>
-        <div className="flex flex-col gap-0.5">
-          {list.map((c) => {
-            const last = lastOf(c.id);
-            const preview = last ? `${last.direction === "outgoing" ? "我" : last.sender?.card || last.sender?.name || "系统"}：${last.body}` : "暂无消息";
-            return (
+        {!data.data ? (
+          data.error ? <LoadError error={data.error} onRetry={data.reload} className="min-h-0" /> : <Loading className="min-h-0" />
+        ) : list.length === 0 ? (
+          <p className="px-1.5 py-6 text-center text-xs text-muted-foreground">{query ? "没有符合条件的会话。" : "还没有会话。"}</p>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {list.map((c) => (
+              // 后端没有会话的最后一条消息：副标题显示会话类型和数字号，不编造预览
               <Item
                 key={c.id}
                 id={c.id}
                 title={c.name}
-                sub={preview}
-                time={fmtTime(c.lastAt).slice(0, 5)}
+                sub={`${threadKind(c.kind).name} · ${c.num}`}
+                time={c.lastAt ? fmtTime(c.lastAt).slice(0, 5) : undefined}
                 badge={threadKind(c.kind).short}
                 forward={c.forward}
                 avatar={<Avatar name={c.name} />}
+                onClick={() => onPick(c)}
               />
-            );
-          })}
-        </div>
+            ))}
+            {total > list.length && <p className="px-1.5 py-2 text-center text-xs text-muted-foreground">还有 {fmtNum(total - list.length)} 个会话，搜索查找</p>}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -214,7 +307,7 @@ function SystemLine({ m, onOpen }: { m: Message; onOpen: () => void }) {
     <div className="flex justify-center py-1">
       <button type="button" onClick={onOpen} className="max-w-[85%] rounded-md bg-muted px-3 py-1.5 text-center text-xs text-muted-foreground hover:bg-accent">
         <span className="mr-1.5 rounded border bg-background px-1 text-[10px]">{k.name}</span>
-        {k.render === "recalled" ? `“${m.recalledBy}”撤回了一条消息` : m.body}
+        {k.render === "recalled" ? (m.recalledBy ? `“${m.recalledBy}”撤回了一条消息` : "消息已撤回") : m.body}
         <span className="ml-2 font-mono tabular opacity-70">{fmtTime(m.at).slice(0, 5)}</span>
       </button>
     </div>
@@ -222,16 +315,17 @@ function SystemLine({ m, onOpen }: { m: Message; onOpen: () => void }) {
 }
 
 function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThread: boolean; showDelivery: boolean; onOpen: () => void }) {
+  const account = useAccount();
   const k = messageKind(m.kind);
   const mine = m.direction === "outgoing";
-  const name = mine ? account.nickname : m.sender?.card || m.sender?.name || "系统";
+  const name = mine ? account?.nickname || m.sender?.name || "本账号" : m.sender?.card || m.sender?.name || "系统";
   return (
     <div className={cn("flex gap-2.5 py-1.5", mine && "flex-row-reverse")}>
       <Avatar name={name} size="sm" self={mine} />
       <div className={cn("flex min-w-0 max-w-[min(36rem,80%)] flex-col gap-1", mine && "items-end")}>
         <div className={cn("flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground", mine && "flex-row-reverse")}>
           <span className="font-medium text-foreground/80">{name}</span>
-          {m.sender?.role && m.sender.role !== "member" && <span className="rounded bg-primary/10 px-1 text-[10.5px] text-primary">{ROLE_LABEL[m.sender.role]}</span>}
+          {m.sender?.role && m.sender.role !== "member" && <span className="rounded bg-primary/10 px-1 text-[10.5px] text-primary">{ROLE_LABEL[m.sender.role] ?? m.sender.role}</span>}
           {showThread && <span className="rounded border px-1 text-[10.5px]">{m.thread.name}</span>}
           <span className="font-mono tabular">{fmtTime(m.at)}</span>
           {k.render !== "text" && <span className="rounded border px-1 text-[10.5px]">{k.name}</span>}
@@ -268,40 +362,119 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
   );
 }
 
-function Conversation({ id, onBack }: { id: string; onBack: () => void }) {
+function Conversation({ chat, policy, onBack }: { chat: Chat | null; policy: LogPolicy | null; onBack: () => void }) {
+  const endpoints = useEndpoints();
   const [cat, setCat] = React.useState<FilterCategory | "all">("all");
   const [kind, setKind] = React.useState("all");
   const [delivery, setDelivery] = React.useState("all");
+  const [endpoint, setEndpoint] = React.useState("all");
+  const [direction, setDirection] = React.useState("all");
   const [showDelivery, setShowDelivery] = React.useState(true);
   const [filters, setFilters] = React.useState(false);
-  const [live, setLive] = React.useState(true);
+  const [live, setLive] = React.useState(autoRefreshPref);
   const [q, setQ] = React.useState("");
+  const [query, setQuery] = React.useState("");
   const [open, setOpen] = React.useState<Message | null>(null);
+  const [rows, setRows] = React.useState<Message[]>([]);
+  const [total, setTotal] = React.useState<number | null>(null);
+  const [pages, setPages] = React.useState(1);
+  const [error, setError] = React.useState<unknown>(null);
+  const [older, setOlder] = React.useState(false);
+  const [nonce, setNonce] = React.useState(0);
   const end = React.useRef<HTMLDivElement>(null);
-  const chat = chats.find((c) => c.id === id);
-  const isAll = id === ALL;
-
-  const rows = messages
-    .filter((m) => {
-      const k = messageKind(m.kind);
-      if (!isAll && m.thread.id !== id) return false;
-      if (cat !== "all" && k.category !== cat) return false;
-      if (kind !== "all" && m.kind !== kind) return false;
-      if (delivery !== "all" && !m.deliveries.some((d) => d.state === delivery)) return false;
-      if (q && !`${m.body} ${m.sender?.name ?? ""} ${m.sender?.id ?? ""}`.toLowerCase().includes(q.toLowerCase())) return false;
-      return true;
-    })
-    .sort((a, b) => a.at.localeCompare(b.at));
+  const scroller = React.useRef<HTMLDivElement>(null);
+  const isAll = !chat;
+  const enabled = policy?.enabled ?? false;
 
   React.useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [id]);
+    const t = setTimeout(() => setQuery(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
 
-  const title = isAll ? "全部消息" : chat?.name ?? id;
+  const params = React.useMemo<MessageQuery>(
+    () => ({
+      thread: chat?.id,
+      category: cat === "all" ? undefined : cat,
+      kind: kind === "all" ? undefined : kind,
+      delivery: delivery === "all" ? undefined : (delivery as MessageQuery["delivery"]),
+      endpoint: endpoint === "all" ? undefined : endpoint,
+      direction: direction === "all" ? undefined : (direction as MessageQuery["direction"]),
+      q: query || undefined,
+      sort: "at",
+      order: "desc",
+      pageSize: PAGE,
+    }),
+    [chat?.id, cat, kind, delivery, endpoint, direction, query],
+  );
+  const fetchPage = React.useCallback((page: number) => api.get<Page<Message>>("/api/messages", { ...params, page } as Record<string, string | number | undefined>), [params]);
+
+  // 条件变化：从最新一页重新取，停在底部
+  React.useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    setRows([]);
+    setTotal(null);
+    setPages(1);
+    setError(null);
+    fetchPage(1).then(
+      (p) => {
+        if (!alive) return;
+        setRows(merge([], p.items));
+        setTotal(p.total);
+        requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+      },
+      (e) => alive && setError(e),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [fetchPage, enabled, nonce]);
+
+  // 自动刷新：重取最新一页并合并；在底部附近时跟到最新
+  React.useEffect(() => {
+    if (!enabled || !live || total === null) return;
+    const t = setInterval(() => {
+      fetchPage(1).then(
+        (p) => {
+          const el = scroller.current;
+          const atBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          setRows((xs) => merge(xs, p.items));
+          setTotal(p.total);
+          if (atBottom) requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+        },
+        () => {
+          /* 下次再试；已有数据不清空 */
+        },
+      );
+    }, POLL_MS);
+    return () => clearInterval(t);
+  }, [fetchPage, enabled, live, total === null]);
+
+  const loadOlder = () => {
+    setOlder(true);
+    const el = scroller.current;
+    const before = el ? el.scrollHeight - el.scrollTop : 0;
+    fetchPage(pages + 1)
+      .then(
+        (p) => {
+          setRows((xs) => merge(xs, p.items));
+          setTotal(p.total);
+          setPages((n) => n + 1);
+          requestAnimationFrame(() => {
+            if (el) el.scrollTop = el.scrollHeight - before;
+          });
+        },
+        (e) => setError(e),
+      )
+      .finally(() => setOlder(false));
+  };
+
+  const title = isAll ? "全部消息" : chat.name;
   const t = chat ? threadKind(chat.kind) : null;
+  const isGroup = chat?.kind === "T02" || chat?.kind === "T03";
   const subtitle = isAll
-    ? `所有会话 · 共 ${messages.length} 条 · 面板最多保留最近 500 条`
-    : `${t?.name} · ${chat?.members ? `${chat.members} 人 · 我是${ROLE_LABEL[chat.myRole ?? "member"]} · ` : ""}OneBot ${chat?.kind === "T02" || chat?.kind === "T03" ? "群号" : "用户号"} ${chat?.num}`;
+    ? `所有会话 · 共 ${total === null ? "—" : fmtNum(total)} 条${policy ? ` · 面板最多保留最近 ${fmtNum(policy.maxEntries)} 条` : ""}`
+    : `${t?.name} · ${chat.members && chat.myRole ? `${chat.members} 人 · 我是${ROLE_LABEL[chat.myRole] ?? chat.myRole} · ` : ""}OneBot ${isGroup ? "群号" : "用户号"} ${chat.num}`;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -311,7 +484,10 @@ function Conversation({ id, onBack }: { id: string; onBack: () => void }) {
         </Button>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold">{title}</h2>
-          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+          <p className="truncate text-xs text-muted-foreground">
+            {subtitle}
+            {policy && !policy.includeBody && " · 按设置不记录正文"}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <div role="radiogroup" aria-label="消息分类" className="inline-flex rounded-lg bg-muted p-0.5">
@@ -344,7 +520,7 @@ function Conversation({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
       </header>
       {filters && (
-        <div className="grid gap-2 border-b bg-muted/30 px-4 py-3 sm:grid-cols-3">
+        <div className="grid gap-2 border-b bg-muted/30 px-4 py-3 sm:grid-cols-2 xl:grid-cols-5">
           <div className="relative">
             <Search className="absolute top-1/2 left-3 -translate-y-1/2 size-4 text-muted-foreground" />
             <Input id="msg-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索内容、发送者或 wxid" className="pl-8" />
@@ -358,6 +534,29 @@ function Conversation({ id, onBack }: { id: string; onBack: () => void }) {
               {MESSAGE_KINDS.map((k) => (
                 <SelectItem key={k.id} value={k.id}>
                   {k.id} · {k.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={direction} onValueChange={setDirection}>
+            <SelectTrigger aria-label="收发方向">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">收到和发出</SelectItem>
+              <SelectItem value="incoming">只看收到的</SelectItem>
+              <SelectItem value="outgoing">只看本账号发出的</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={endpoint} onValueChange={setEndpoint}>
+            <SelectTrigger aria-label="投递端点">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部端点</SelectItem>
+              {endpoints.map((e) => (
+                <SelectItem key={e.id} value={e.id}>
+                  {e.name}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -376,47 +575,85 @@ function Conversation({ id, onBack }: { id: string; onBack: () => void }) {
           </Select>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20 px-4 py-3">
-        {rows.length === 0 && <p className="py-16 text-center text-sm text-muted-foreground">没有符合条件的消息。</p>}
-        {rows.map((m) =>
-          messageKind(m.kind).category === "system" ? (
-            <SystemLine key={m.id} m={m} onOpen={() => setOpen(m)} />
-          ) : (
-            <Bubble key={m.id} m={m} showThread={isAll} showDelivery={showDelivery} onOpen={() => setOpen(m)} />
-          ),
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto bg-muted/20 px-4 py-3">
+        {!policy ? (
+          <Loading />
+        ) : !enabled ? (
+          <p className="py-16 text-center text-sm text-muted-foreground">
+            消息日志已关闭，面板不记录收发的消息。
+            <a href={SETTINGS_HREF} className="ml-1 text-primary underline-offset-4 hover:underline">
+              去设置开启
+            </a>
+          </p>
+        ) : total === null ? (
+          error ? <LoadError error={error} onRetry={() => setNonce((n) => n + 1)} /> : <Loading />
+        ) : (
+          <>
+            {rows.length < total && (
+              <div className="flex justify-center pb-2">
+                <Button variant="outline" size="sm" disabled={older} onClick={loadOlder}>
+                  {older && <Loader2 className="animate-spin" />}
+                  加载更早的消息
+                </Button>
+              </div>
+            )}
+            {rows.length === 0 && (
+              <p className="py-16 text-center text-sm text-muted-foreground">
+                {cat !== "all" || kind !== "all" || delivery !== "all" || endpoint !== "all" || direction !== "all" || query ? "没有符合条件的消息。" : "还没有消息。"}
+              </p>
+            )}
+            {rows.map((m) =>
+              messageKind(m.kind).category === "system" ? (
+                <SystemLine key={m.id} m={m} onOpen={() => setOpen(m)} />
+              ) : (
+                <Bubble key={m.id} m={m} showThread={isAll} showDelivery={showDelivery} onOpen={() => setOpen(m)} />
+              ),
+            )}
+          </>
         )}
         <div ref={end} />
       </div>
       <footer className="flex items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
         <span>
-          显示 {rows.length} 条{live ? " · 自动刷新中" : " · 已暂停刷新"}
+          显示 {fmtNum(rows.length)}
+          {total !== null && total > rows.length ? ` / ${fmtNum(total)}` : ""} 条{live ? " · 自动刷新中" : " · 已暂停刷新"}
         </span>
         <span className="flex items-center gap-1">
           <SendIcon className="size-3.5" />
           面板只读，消息由后端经 OneBot 发送
         </span>
       </footer>
-      <Detail m={open} onClose={() => setOpen(null)} />
+      {policy && <Detail base={open} policy={policy} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
 export function MessagesPage() {
-  const [cur, setCur] = React.useState(ALL);
+  const [cur, setCur] = React.useState<Chat | null>(null);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const cfg = useQuery(() => api.get<ConfigSnapshot>("/api/config"), []);
+  const policy: LogPolicy | null = cfg.data
+    ? { enabled: cfg.data.values["messageLog.enabled"], maxEntries: cfg.data.values["messageLog.maxEntries"], includeBody: cfg.data.values["messageLog.includeBody"] }
+    : null;
+  const all = useQuery(() => (policy?.enabled ? api.get<Page<Message>>("/api/messages", { page: 1, pageSize: 10 }) : Promise.resolve(null)), [policy?.enabled]);
   return (
     <div className="grid h-[calc(100dvh-6rem)] min-h-[32rem] gap-4 md:grid-cols-[18rem_minmax(0,1fr)]">
       <section aria-label="会话列表" className={cn("min-h-0 overflow-hidden rounded-xl border bg-card", mobileOpen && "hidden md:block")}>
         <ChatList
-          cur={cur}
-          onPick={(id) => {
-            setCur(id);
+          cur={cur?.id ?? ALL}
+          allTotal={all.data?.total ?? null}
+          onPick={(c) => {
+            setCur(c);
             setMobileOpen(true);
           }}
         />
       </section>
       <section aria-label="聊天流" className={cn("min-h-0 overflow-hidden rounded-xl border bg-card", !mobileOpen && "hidden md:block")}>
-        <Conversation key={cur} id={cur} onBack={() => setMobileOpen(false)} />
+        {cfg.error && !cfg.data ? (
+          <LoadError error={cfg.error} onRetry={cfg.reload} className="h-full" />
+        ) : (
+          <Conversation key={cur?.id ?? ALL} chat={cur} policy={policy} onBack={() => setMobileOpen(false)} />
+        )}
       </section>
     </div>
   );

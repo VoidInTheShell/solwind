@@ -37,11 +37,11 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Dot, LiveStatus, LiveToggle, LevelBadge, LoadError, Loading, Mono, PageHeader, Reconnecting, fmtTime } from "@/components/common";
+import { Dot, LiveStatus, LiveToggle, LevelBadge, LoadError, Loading, Mono, PageHeader, Reconnecting, fmtBytes, fmtTime } from "@/components/common";
 import { api, errorText, useQuery } from "@/lib/api";
 import { openStream, type StreamStatus } from "@/lib/sse";
 import { useEndpoints } from "@/lib/session";
-import type { Chat, Endpoint, Page } from "@/lib/types";
+import type { Chat, ConfigSnapshot, Endpoint, Page } from "@/lib/types";
 import {
   SUPPORT_LABEL,
   categoriesOf,
@@ -293,11 +293,34 @@ function ParamInput({ p, value, onChange }: { p: ActionParam; value: string; onC
   return <Input value={value} onChange={(e) => onChange(e.target.value)} inputMode={p.type === "number" ? "numeric" : undefined} placeholder={p.role === "message_id" ? "可从实时活动里复制" : p.role === "member_id" ? "成员的 OneBot 号" : p.default !== undefined ? `默认 ${String(p.default)}` : undefined} className={p.type === "number" ? "font-mono" : undefined} />;
 }
 
+/** 调试上传的上限取 media.upload.maxBytes（0 = 跟随 agent-wechat 报告的上限；非 0 时取两者较小的）。 */
+let uploadLimit: Promise<number | null> | null = null;
+function useUploadLimit() {
+  const [v, setV] = React.useState<number | null | undefined>(undefined);
+  React.useEffect(() => {
+    uploadLimit ??= api.get<ConfigSnapshot>("/api/config").then(
+      (c) => c.values["media.upload.maxBytes"],
+      () => {
+        uploadLimit = null;
+        return null;
+      },
+    );
+    let live = true;
+    void uploadLimit.then((n) => live && setV(n));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return v;
+}
+
 /** 文件来源：URL / 网关机器上的白名单路径 / 浏览器上传（先写到网关调试暂存目录）。 */
 function FileSource({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const [mode, setMode] = React.useState<"url" | "path" | "upload">("url");
   const [uploading, setUploading] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const limit = useUploadLimit();
+  const limitText = limit === undefined || limit === null ? "上限取上游媒体上限" : limit === 0 ? "上限跟随上游（agent-wechat 报告的上限）" : `上限 ${fmtBytes(limit)}（且不超过上游上限）`;
   return (
     <div className="flex flex-col gap-2">
       <Segmented label="文件来源" value={mode} onChange={setMode} options={[{ value: "url", label: "URL" }, { value: "path", label: "服务器路径" }, { value: "upload", label: "上传" }]} />
@@ -328,7 +351,7 @@ function FileSource({ value, onChange }: { value: string; onChange: (v: string) 
             {uploading ? <Loader2 className="animate-spin" /> : <Upload />}
             选择文件
           </Button>
-          {value ? <Mono className="truncate text-xs text-muted-foreground">{value}</Mono> : <span className="text-xs text-muted-foreground">暂存 24 小时；上限取上游媒体上限</span>}
+          {value ? <Mono className="truncate text-xs text-muted-foreground">{value}</Mono> : <span className="text-xs text-muted-foreground">暂存 24 小时；{limitText}</span>}
         </div>
       )}
     </div>
