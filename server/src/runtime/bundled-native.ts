@@ -1,19 +1,19 @@
 import type { ChildProcess } from 'node:child_process';
 type ExitResult = { code: number | null; signal: NodeJS.Signals | null; spawnFailed: boolean };
-interface BundledOptions { dataRoot?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; onFatal?: (code: string) => void; log?: (code: string) => void; binary?: string; prefixArgs?: string[]; port?: number; startupMs?: number; stopMs?: number }
+interface BundledOptions { dataRoot?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; onFatal?: (code: string) => void; log?: (code: string) => void; binary?: string; prefixArgs?: string[]; port?: number; startupMs?: number; stopMs?: number; nativeDataDir?: string }
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ManagerStorage, atomicPrivate, privateDir, readPrivate, fail } from './private-files.ts';
-import { ManagerNative } from '../native/manager-client.ts';
+
 
 const DEFAULT_PORT = 6174;
 
 // This supervisor never starts login or sends a message. Authenticated management
 // owns login intents; the bundled child only owns its existing private native data.
 export async function startBundledNative({ dataRoot, env = process.env, signal, onFatal = () => {}, log = () => {},
-  binary = '/usr/local/bin/wx', prefixArgs = [], port = DEFAULT_PORT, startupMs = 60000, stopMs = 30000 }: BundledOptions = {}) {
+  binary = '/usr/local/bin/wx', prefixArgs = [], port = DEFAULT_PORT, startupMs = 60000, stopMs = 30000, nativeDataDir }: BundledOptions = {}) {
   if (signal?.aborted) fail('aborted', 503);
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail('invalid_configuration', 503);
   const root = privateDir(resolve(dataRoot ?? './data'));
@@ -22,7 +22,7 @@ export async function startBundledNative({ dataRoot, env = process.env, signal, 
   const controller = new AbortController();
   const safeLog = (code: string) => { try { log(code); } catch { /* Not lifecycle authority. */ } };
   try {
-    const nativeRoot = privateDir(join(root, 'native'));
+    const nativeRoot = privateDir(resolve(nativeDataDir ?? join(root, 'native')));
     const store = privateDir(join(nativeRoot, 'store'));
     const scratch = privateDir(join(nativeRoot, 'scratch'));
     const tokenFile = join(nativeRoot, 'api-token');
@@ -60,12 +60,12 @@ export async function startBundledNative({ dataRoot, env = process.env, signal, 
       child!.once('exit', (code, exitSignal) => settled({ code, signal: exitSignal, spawnFailed: false }));
     });
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    const native = new ManagerNative({ url: `http://127.0.0.1:${port}`, token, timeoutMs: 1500, signal: combined });
+
     const ready = (async () => {
       const deadline = Date.now() + startupMs;
       while (!combined.aborted && Date.now() < deadline) {
         try {
-          const value = await native.request('v1/status') as { state?: string; version?: { product?: string; backend?: string; apiVersion?: number; capabilities?: string[] }; pid?: number; dataDir?: string; ownershipGeneration?: string; serverId?: string } | null;
+          const value = await fetch(`http://127.0.0.1:${port}/v1/status`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.any([combined, AbortSignal.timeout(1500)]) }).then(response => { if (!response.ok) throw new Error('daemon_unavailable'); return response.json(); }) as { state?: string; version?: { product?: string; backend?: string; apiVersion?: number; capabilities?: string[] }; pid?: number; dataDir?: string; ownershipGeneration?: string; serverId?: string } | null;
           if (value?.state !== 'ready' || value.version?.product !== 'agent-wechat' || value.version?.backend !== 'native' ||
             value.version?.apiVersion !== 1 || !value.version?.capabilities?.includes('native-login') || value.pid !== child!.pid ||
             value.dataDir !== store || typeof value.ownershipGeneration !== 'string' || !value.ownershipGeneration ||

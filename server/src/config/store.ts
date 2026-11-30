@@ -115,6 +115,7 @@ function defaultItemValue(item: ConfigItem, displayDataDir: string): unknown {
   if (item.key === 'upstream.managed.dataDir') return `${displayDataDir.replace(/\/$/, '')}/native`;
   if (item.key === 'manager.bootstrapTokenFile') return `${displayDataDir.replace(/\/$/, '')}/bootstrap-token`;
   if (item.key === 'upstream.accountId') return 'default';
+  if (item.key === 'upstream.managed.executable') return '/usr/local/bin/wx';
   if (item.key === 'media.proxy.publicBaseUrl') return '';
   if (item.default !== undefined) return structuredClone(item.default);
   if (item.type === 'bool') return false;
@@ -268,7 +269,7 @@ function validateSingleItem(
     }
     return str;
   }
-  if (key === 'upstream.consumerName') {
+  if (key === 'upstream.consumerName' && str !== '') {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(str)) {
       throw new ConfigError('invalid_config', 400, '消费者名称必须是安全 slug', {
         [key]: '仅允许字母、数字、_、.、-，且以字母或数字开头',

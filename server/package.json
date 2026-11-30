@@ -10,15 +10,12 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.ts",
-    "manager": "node --env-file-if-exists=.env scripts/manager.js",
-    "build:webui": "npm --prefix webui run build",
     "build:native": "bash scripts/build-native.sh",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit && node ../docs/contract/check-config-parity.mjs",
     "check": "node scripts/check.js",
     "test:container": "bash scripts/container-smoke.sh",
-    "test:manager-container": "bash scripts/manager-container-smoke.sh",
-    "test:relogin": "node scripts/relogin-path-check.mjs"
+    "test:manager-container": "bash scripts/manager-container-smoke.sh"
   },
   "dependencies": {
     "ws": "8.22.1"

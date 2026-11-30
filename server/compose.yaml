@@ -3,7 +3,8 @@ services:
   onebot:
     image: agent-wechat-onebot:local
     build:
-      context: .
+      context: ..
+      dockerfile: server/Dockerfile
       target: runtime
     network_mode: host
     user: "1000:1000"

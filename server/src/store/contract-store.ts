@@ -593,6 +593,27 @@ export class ContractStore implements StorePort, PanelStorePort {
     return this.#binding ? { ...this.#binding } : undefined;
   }
 
+  endpointMetrics(id: string): import('../contract/panel-api.ts').Endpoint['stats'] {
+    const db = this.#dbOrThrow(), since = new Date(Date.now() - 86400000).toISOString();
+    const counts = db.prepare(`SELECT sum(kind='event' AND result='ok') events, sum(kind='action') actions,
+      sum(result='failed') failed, max(CASE WHEN kind='event' AND result='ok' THEN at END) last
+      FROM endpoint_log WHERE endpoint_id=? AND at>=?`).get(id, since)!;
+    return { eventsOut24h: Number(counts.events ?? 0), actions24h: Number(counts.actions ?? 0), failed24h: Number(counts.failed ?? 0), lastEventAt: counts.last as string | null };
+  }
+
+  runtimeMetrics(cursor?: { current: string; newest: string }): import('../contract/panel-api.ts').Metrics {
+    const db = this.#dbOrThrow();
+    const count = (sql: string) => Number(db.prepare(sql).get()!.n);
+    const since = new Date(Date.now() - 86400000).toISOString();
+    const recent = (table: string, condition = '1') => Number(db.prepare(`SELECT count(*) n FROM ${table} WHERE ${condition} AND created_at >= ?`).get(since)!.n);
+    return { inbound24h: Number(db.prepare('SELECT count(DISTINCT cursor) n FROM outbox WHERE created_at >= ?').get(since)!.n), forwarded24h: recent('outbox', "outcome = 'accepted'"), filtered24h: Number(db.prepare("SELECT count(*) n FROM endpoint_log WHERE result='filtered' AND at>=?").get(since)!.n),
+      outbound24h: recent('send_intents'), failed24h: recent('send_intents', "state = 'failed'"),
+      needsReview: count("SELECT count(*) n FROM send_intents WHERE state = 'needs_review'"),
+      idMap: { users: count("SELECT count(*) n FROM id_map WHERE kind = 'user'"), groups: count("SELECT count(*) n FROM id_map WHERE kind = 'group'"), messages: count('SELECT count(*) n FROM message_map') },
+      storage: { dbMB: Number(db.prepare('PRAGMA page_count').get()!.page_count) * Number(db.prepare('PRAGMA page_size').get()!.page_size) / 1048576, mediaCacheMB: 0, mediaCacheLimitMB: 0 },
+      lagEvents: cursor ? Number(BigInt(cursor.newest) - BigInt(cursor.current)) : 0 };
+  }
+
   hashSalt(): string {
     this.#dbOrThrow();
     return this.#salt;
@@ -601,6 +622,11 @@ export class ContractStore implements StorePort, PanelStorePort {
   collisions(): number {
     this.#dbOrThrow();
     return this.#collisionCount;
+  }
+
+  setIntentRetentionDays(sendDays: number, postDays: number): void {
+    this.#sendIntentRetentionDays = sendDays;
+    this.#postAttemptRetentionDays = postDays;
   }
 
   setMessageRetentionDays(days: number): void {
@@ -880,7 +906,6 @@ export class ContractStore implements StorePort, PanelStorePort {
 
       if (
         event.kind === 'message.committed' &&
-        eventData?.origin === 'live' &&
         eventData?.direction === 'incoming' &&
         typeof eventData.threadId === 'string' &&
         eventData.threadId.trim()

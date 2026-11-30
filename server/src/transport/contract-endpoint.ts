@@ -8,6 +8,7 @@ import type { ActionRequest } from '../contract/onebot.ts';
 import { startTransports } from './endpoints.ts';
 
 export interface DeliveryOptions {
+  onDelivery?: (endpointId: string, cursor: string, outcome: string) => void;
   endpoint: EndpointConfig;
   store: StorePort;
   dispatcher: ActionDispatcher;
@@ -78,6 +79,7 @@ export async function startEndpointDelivery(options: DeliveryOptions) {
     store.transaction(() => {
       store.settlePost(endpoint.id, row.id, outcome);
       if (outcome !== 'not_sent') store.settleDelivery(row.id, outcome);
+      options.onDelivery?.(endpoint.id, row.cursor, outcome);
     });
     return outcome !== 'not_sent';
   }
@@ -95,7 +97,7 @@ export async function startEndpointDelivery(options: DeliveryOptions) {
           if (signal.aborted) return;
           if (endpoint.type === 'httpPost') { if (!await post(row)) return; }
           else if (transport && await transport.publish(JSON.parse(row.payload) as Record<string, unknown>))
-            store.settleDelivery(row.id, 'accepted');
+            { store.settleDelivery(row.id, 'accepted'); options.onDelivery?.(endpoint.id, row.cursor, 'accepted'); }
           else return;
         }
         if (rows.length === 100) requested = true;

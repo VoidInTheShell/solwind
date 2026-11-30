@@ -17,9 +17,9 @@ interface Reference { messageId: string; kind: 'image' | 'voice' | 'video' | 'fi
 interface Token { ref: Reference; expires: number }
 export class MediaService {
   readonly native: NativePort; readonly config: GatewayConfig['media'];
-  readonly tokenKey = randomBytes(32);
+  readonly tokenKey: Buffer;
   readonly encode: typeof transcode;
-  constructor(native: NativePort, config = structuredClone(defaultMediaConfig), encode = transcode) { this.native = native; this.config = config; this.encode = encode; }
+  constructor(native: NativePort, config = structuredClone(defaultMediaConfig), encode = transcode, tokenKey = randomBytes(32)) { this.tokenKey = tokenKey; this.native = native; this.config = config; this.encode = encode; }
   fileId(ref: Reference): string { return `swmedia:${Buffer.from(JSON.stringify(ref)).toString('base64url')}`; }
   reference(file: string): Reference {
     const token = this.decodeToken(file.split('/').at(-1)!);

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
-import type { ActionResponse } from '../actions/dispatcher.ts';
+import type { ActionResponse } from '../contract/onebot.ts';
 export interface ResourceGate { actions: number; httpRequests: number; tcpSockets: number }
 export interface TransportConfig {
  host?: string; port?: number; accessToken?: string; reverseUrl?: string | null; reverseToken?: string;

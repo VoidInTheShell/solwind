@@ -73,8 +73,13 @@ export class ContractNative implements N.NativePort {
     form.set('file', new Blob([Buffer.concat(chunks)], { type: request.contentType }), request.filename);
     return await this.client.resource('uploads', { method: 'POST', form }) as N.OwnedMediaSource;
   }
+  /** An already existing account (409) counts as created. */
+  async createAccount(request: { id: string; alias?: string | null }): Promise<unknown> {
+    try { return await this.read<unknown>('/accounts', 'POST', request); }
+    catch (error) { if (error instanceof NativeError && error.status === 409) return undefined; throw error; }
+  }
   status(): Promise<N.NativeStatus> { return this.read<N.NativeStatus>(`/status`, 'GET', undefined, undefined, false); }
-  account(): Promise<N.NativeAccount> { return this.read<N.NativeAccount>(``, 'GET', undefined, undefined, false); }
+  async account(): Promise<N.NativeAccount> { const account = await this.read<N.NativeAccount>(``, 'GET', undefined, undefined, false); return { ...account, connection: account.connection === 'online' ? 'connected' : account.connection }; }
   capabilities(): Promise<N.NativeCapabilities> { return this.read<N.NativeCapabilities>(`capabilities`, 'GET', undefined, undefined, false); }
   message(id: string): Promise<N.NativeMessage> { return this.read<N.NativeMessage>(`messages/${e(id)}`, 'GET', undefined, undefined, false); }
   contacts(query?: N.PageQuery): Promise<N.NativeContactPage> { return this.read<N.NativeContactPage>(this.query(`contacts`, query), 'GET', undefined, undefined, false); }

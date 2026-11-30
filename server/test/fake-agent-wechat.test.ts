@@ -89,6 +89,7 @@ test('every implemented route returns a vendored OpenAPI/SDK schema response', a
     return call(fake, method, path, body, options);
   };
   for (const path of ['/v1/status', '/v1/accounts', root, root + '/capabilities']) await t.test(`GET ${path}`, () => visit('GET', path));
+  await visit('POST', '/v1/accounts', { id: fake.accountId }, { status: 409 });
   const login = await visit('POST', root + '/login-attempts', {}, { key: 'fixture-login', status: 202 });
   for (const path of ['/login-attempts', '/operations']) {
     await visit('GET', `${root}${path}/${login.id}`);
@@ -136,7 +137,7 @@ test('every implemented route returns a vendored OpenAPI/SDK schema response', a
   const transfer = await visit('POST', root + '/messages/fixture-media-message/media-transfers', { messageId: 'fixture-media-message' }, { status: 202 }); fake.control.driveJob(transfer.id, 'available');
   const audio = await visit('GET', root + '/media/fixture-asset/content', undefined, { raw: true, status: 200 }); assert.equal(audio.headers.get('content-type'), 'audio/wav'); assert.equal(Buffer.from(await audio.arrayBuffer()).subarray(0, 4).toString(), 'RIFF');
   assert.deepEqual(fake.routes.map(r => `${r.method} ${r.path}`).filter(r => !visited.has(r)), [], 'every implemented method/path must be exercised');
-  assert.equal(visited.size, 54);
+  assert.equal(visited.size, 55);
 });
 
 test('SSE resume, newest, explicit-after/header precedence, JSON pages and ACK', async t => {

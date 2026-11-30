@@ -7,6 +7,7 @@ import { buildSender, classifyConversation, convertInboundMessageSegments, forma
 import { friendRequestFlag } from '../message/friend-request.ts';
 import type { MediaService } from '../media/service.ts';
 import type { MessageSegment } from '../contract/onebot.ts';
+const PUSHED_ORIGINS = new Set(['live', 'catchup', 'local_send']);
 
 interface PreparedText extends PreparedInbound { friendRequest?: NativeContactRequest; recalled?: MessageMapRow; quotedMessage?: NativeMessage; mediaSegments?: MessageSegment[] }
 
@@ -92,7 +93,9 @@ export class TextEventConverter implements EventConverter {
       return group ? [{ ...base, notice_type: 'group_recall', group_id: this.store.peer('group', m.threadId).num, operator_id: this.store.peer('user', operator).num }]
         : [{ ...base, notice_type: 'friend_recall' }];
     }
-    if (event.kind !== 'message.committed' || event.data.origin !== 'live' || !m) return [];
+    // README 签收决定 §9: live, catchup (missed while disconnected) and local_send are new messages;
+    // other origins (e.g. history backfill) are not pushed.
+    if (event.kind !== 'message.committed' || !PUSHED_ORIGINS.has(event.data.origin) || !m) return [];
     const outgoing = m.direction === 'outgoing';
     if (m.direction !== 'incoming' && !outgoing || outgoing && !endpoint.reportSelfMessage) return [];
     const p = endpoint.policy.inbound;

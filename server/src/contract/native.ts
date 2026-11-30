@@ -81,6 +81,9 @@ export type NativeMediaFailure =
  */
 export interface NativePort {
   status(): Promise<NativeStatus>;
+  /** Root route POST /v1/accounts (admin scope; managed mode only). The id is explicit, so a repeat
+   * after an uncertain result is harmless: an existing account is success, read it back with account(). */
+  createAccount(request: { id: string; alias?: string | null }): Promise<unknown>;
   account(): Promise<NativeAccount>;
   capabilities(): Promise<NativeCapabilities>;
   message(id: string): Promise<NativeMessage>;
@@ -136,6 +139,7 @@ export interface NativeRoute<Q, B, R> { query: Q; body: B; response: R; error: A
 type NoParams = Record<string, never>;
 export interface NativeRoutes {
   'GET /v1/status': NativeRoute<NoParams, never, NativeStatus>;
+  'POST /v1/accounts': NativeRoute<NoParams, { id?: string | null; alias?: string | null }, unknown>;
   'GET /v1/accounts/{a}': NativeRoute<NoParams, never, NativeAccount>;
   'GET /v1/accounts/{a}/capabilities': NativeRoute<NoParams, never, NativeCapabilities>;
   'GET /v1/accounts/{a}/events/stream': NativeRoute<EventQuery, never, NativeEvent>;

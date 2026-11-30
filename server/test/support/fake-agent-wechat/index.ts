@@ -14,6 +14,9 @@ export interface FakeOptions {
   tokens?: Record<string, Scope[] | { scopes: Scope[]; accounts?: string[] }>;
   eventLogLimit?: number;
   loginExpiryMs?: number;
+  accountExists?: boolean;
+  dataDir?: string;
+  nativeLogin?: boolean;
 }
 export interface RequestRecord {
   method: string;
@@ -63,6 +66,7 @@ type Route = { method: string; path: string; scope?: Scope; status: number; hand
 export async function createFakeAgentWechat(options: FakeOptions = {}) {
   const accountId = options.accountId ?? fixtureAccountId;
   const selfId = options.selfId ?? fixtureSelfId;
+  let accountExists = options.accountExists ?? true;
   const token = options.token ?? randomBytes(18).toString('hex');
   const tokens = options.tokens ?? { [token]: ['read', 'send', 'media', 'admin', 'login'] as Scope[] };
   const capacity = options.eventLogLimit ?? 10_000;
@@ -79,7 +83,7 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
   let sequence = 0n, floor = 0n, counter = 0, closed = false;
   const id = (kind: string) => `fixture-${kind}-${++counter}`;
   const account: JsonObject = { id: accountId, ownUsername: selfId, alias: 'Fixture account', storageMode: 'managed', schemaCompatibility: 'compatible', authenticated: true, connection: 'online', incomingTransport: 'native_push', contactSyncReady: true, pendingProjectionBatches: 0, pendingCursorProjection: false, pendingReadProjections: 0, pendingRecallProjections: 0, pendingMessageRecalls: 0, pendingSavedLoginProjection: false, profileRecoveryPending: false, nativeRuntime: true, autoConnect: true };
-  const identity = { product: 'agent-wechat', backend: 'native', version: '3.2.1', apiVersion: 1, target: null, capabilities: ['text-send', 'events', 'scoped-tokens', 'media'] };
+  const identity = { product: 'agent-wechat', backend: 'native', version: '3.2.1', apiVersion: 1, target: null, capabilities: ['text-send', 'events', 'scoped-tokens', 'media', ...(options.nativeLogin ? ['native-login'] : [])] };
   const schedule = (ms: number, action: () => void) => {
     const timer = setTimeout(() => { timers.delete(timer); if (!closed) action(); }, ms);
     timers.set(timer, action);
@@ -198,8 +202,15 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
   };
   const prefix = '/v1/accounts/{a}';
   const r = (method: string, path: string, scope: Scope | undefined, handle: Route['handle'], status = 200) => route(method, prefix + path, scope, handle, status);
-  route('GET', '/v1/status', 'read', () => ({ serverId: 'fixture-daemon', dataDir: '<fixture-memory>', pid: process.pid, ownershipGeneration: 'fixture-generation', version: identity, state: 'ready' }));
-  route('GET', '/v1/accounts', 'read', () => ({ items: [account] }));
+  route('GET', '/v1/status', 'read', () => ({ serverId: 'fixture-daemon', dataDir: options.dataDir ?? '<fixture-memory>', pid: process.pid, ownershipGeneration: 'fixture-generation', version: identity, state: 'ready' }));
+  route('GET', '/v1/accounts', 'read', () => ({ items: accountExists ? [account] : [] }));
+  route('POST', '/v1/accounts', 'login', c => {
+    check(c.body, 'CreateAccountRequest');
+    if (accountExists) fail(409, 'account_exists');
+    if (c.body.id !== accountId) fail(400, 'invalid_request');
+    accountExists = true; account.ownUsername = null; account.authenticated = false; account.connection = 'disconnected';
+    return account;
+  }, 201);
   r('GET', '', 'read', () => account);
   r('GET', '/capabilities', 'read', () => ({ nativeRuntime: true, officialBinaryRequired: false, stickers: false, textMentions: true, inlineTextMentions: true, quotedTextSend: true, quotedTextSendScopes: ['read', 'send'], quotedTextSendLiveValidated: false, mediaUploadMaxBytes: 1073741824, mediaSendMaxBytes: { image: 104857600, file: 1073741824, voice: 104857600, video: 1073741824 }, mediaKinds: ['image', 'file', 'video', 'voice'], downloadQualities: ['best', 'thumbnail', 'standard', 'original', 'normal', 'encoded'], logout: true, savedDeviceLogin: true, profileKeysConfigured: true, groupMutations: ['create', 'rename', 'leave', 'add_members', 'remove_members', 'my_name', 'clear_announcement'], groupMutationScope: 'admin', groupCreateMinSelectedMembers: 2, groupMutationMaxSelectedMembers: 40, incomingGroupUpdates: 'partial' }));
   r('POST', '/login-attempts', 'login', c => {
@@ -376,6 +387,7 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
       if (!matched) fail(404, 'not_found');
       const captures = matched.regex.exec(url.pathname)!;
       const p = Object.fromEntries(matched.keys.map((k, i) => [k, decodeURIComponent(captures[i + 1])]));
+      if (p.a && !accountExists) fail(404, 'account_not_found');
       if (p.a && p.a !== accountId && p.a !== account.alias) fail(404, 'account_not_found');
       if (matched.scope) require(matched.scope);
       const relativePath = url.pathname.replace(/^\/v1\/accounts\/[^/]+/, '');

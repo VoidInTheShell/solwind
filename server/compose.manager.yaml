@@ -4,7 +4,8 @@ services:
   manager:
     image: agent-wechat-onebot:manager
     build:
-      context: .
+      context: ..
+      dockerfile: server/Dockerfile
       target: manager
     network_mode: host
     user: "1000:1000"

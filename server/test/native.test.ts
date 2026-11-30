@@ -4,7 +4,6 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { NativeClient, NativeError } from '../src/native/client.ts';
-import { ManagerNative, ManagerNativeError } from '../src/native/manager-client.ts';
 
 const accountId = 'test-account';
 const token = 'private-test-token';
@@ -53,7 +52,6 @@ test('v3.2.1 media errors classify queue backoff, cancellation and nonretryable 
   const { client, url } = await fake(t, (_req, res) => {
     requests++; json(res, { error: { code: errorCode } }, status);
   });
-  const manager = new ManagerNative({ url, token });
   for (const [httpStatus, nativeCode, retryable, cancelled] of [
     [503, 'media_queue_full', true, false], [410, 'media_cancelled', false, true],
     [410, 'voice_cancelled', false, true], [409, 'media_job_not_retryable', false, false],
@@ -66,11 +64,7 @@ test('v3.2.1 media errors classify queue backoff, cancellation and nonretryable 
       assert.equal(error.retryable, retryable); assert.equal(error.retryWithBackoff, retryable);
       assert.equal(error.cancelled, cancelled); return true;
     });
-    if (nativeCode !== 'event_cursor_expired') await assert.rejects(manager.account(accountId), error => {
-      assert.ok(error instanceof ManagerNativeError); assert.equal(error.code, nativeCode);
-      assert.equal(error.retryWithBackoff, retryable); assert.equal(error.cancelled, cancelled); return true;
-    });
-    assert.equal(requests - before, nativeCode === 'event_cursor_expired' ? 1 : 2);
+    assert.equal(requests - before, 1);
   }
 });
 

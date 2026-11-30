@@ -33,6 +33,7 @@ test('prepare reads once outside transaction; per-endpoint formats and policies 
   ep.policy.inbound.privateEnabled = false; assert.deepEqual(converter.convert(prepared, ep), []);
   assert.equal(reads, 1);
   assert.deepEqual(converter.convert({ ...prepared, event: { ...event, data: { ...event.data, origin: 'history' } } }, endpoint()), []);
+  for (const origin of ['catchup', 'local_send']) assert.equal(converter.convert({ ...prepared, event: { ...event, data: { ...event.data, origin } } }, endpoint()).length, 1);
   assert.deepEqual(converter.convert({ ...prepared, event: { ...event, kind: 'message.updated' } }, endpoint()), []);
 });
 test('group at-self, role/card fallback, native allow/block lists, self reporting and unsupported kinds', async () => {

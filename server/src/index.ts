@@ -1,36 +1,17 @@
-import { loadConfig } from './config/environment.ts';
-import { startGateway } from './runtime/gateway.ts';
+import { startSolwind } from './runtime/solwind.ts';
 
 process.umask(0o077);
-let gateway: Awaited<ReturnType<typeof startGateway>> | undefined, startup: ReturnType<typeof startGateway> | undefined, stopping = false;
-const startupController = new AbortController();
-const log = (code: string | null) => console.error(JSON.stringify({ time: new Date().toISOString(), code }));
+let stopping = false;
+const startup = startSolwind({ log: line => console.log(JSON.stringify(line)) });
 async function stop() {
   if (stopping) return;
   stopping = true;
-  startupController.abort();
-  const deadline = setTimeout(() => process.exit(1), 10000);
-  deadline.unref();
-  try {
-    const acquired = await startup?.catch(() => undefined);
-    await (gateway ?? acquired)?.close();
-  } catch { process.exitCode = 1; }
-  clearTimeout(deadline);
+  await (await startup.catch(() => undefined))?.close();
 }
-process.on('SIGINT', () => void stop());
-process.on('SIGTERM', () => void stop());
-try {
-  const config = loadConfig();
-  startup = startGateway(config, { log, signal: startupController.signal });
-  gateway = await startup;
-  if (stopping) await gateway.close();
-  else console.log(JSON.stringify({ code: 'gateway_listening', address: gateway.address()!.address, port: gateway.address()!.port }));
-} catch (error) {
-  if (!stopping) {
-    // Never render arbitrary upstream exception text, URLs, credentials or bodies.
-    if ((error as Error).message?.startsWith('Invalid configuration:')) log((error as Error).message);
-    else log('gateway_start_failed_check_configuration_and_native_account');
-    process.exitCode = 1;
-    await stop();
-  }
+process.once('SIGINT', () => void stop());
+process.once('SIGTERM', () => void stop());
+try { await startup; } catch (error) {
+  const code = error instanceof Error && 'code' in error && typeof error.code === 'string' && /^[a-z_]{1,80}$/.test(error.code) ? error.code : 'startup_failed';
+  console.error(JSON.stringify({ code: 'solwind_start_failed', reason: code }));
+  process.exitCode = 1;
 }

@@ -189,13 +189,13 @@ export async function startPanel(options: PanelOptions) {
     if (path === '/api/config/apply' && method === 'POST') { shape(input,[]); return json(res,await config.apply()); }
     if (path === '/api/endpoints' && method === 'POST') {
       const b = shape(input,['values']), result = await config.createEndpoint(b.values as ValuePatch<EndpointKey>);
-      return json(res,config.endpointEditor(result.flat['endpoints[].id'],toEndpointDto),201);
+      return json(res,config.endpointEditor(result.flat['endpoints[].id'], flat => toEndpointDto(flat, options.endpointRuntime(result.flat['endpoints[].id']))),201);
     }
     const ep = /^\/api\/endpoints\/([^/]+)$/.exec(path);
     if (ep && ['PATCH','DELETE'].includes(method!)) {
       const id = decodeURIComponent(ep[1]), b = shape(input,method === 'PATCH' ? ['revision','values'] : ['revision']);
       if (method === 'DELETE') { await config.deleteEndpoint(id,b.revision); return json(res,{ deleted:true }); }
-      await config.patchEndpoint(id,b.revision,b.values as ValuePatch<EndpointKey>); return json(res,config.endpointEditor(id,toEndpointDto));
+      await config.patchEndpoint(id,b.revision,b.values as ValuePatch<EndpointKey>); return json(res,config.endpointEditor(id, flat => toEndpointDto(flat, options.endpointRuntime(id))));
     }
     if (path === '/api/chats/sync' && method === 'POST') {
       shape(input,[]); const [contacts,groups] = await Promise.all([native.syncContacts(),native.syncGroups()]);

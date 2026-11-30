@@ -107,7 +107,7 @@ export class NativeClient {
     const scope = scopeFor(signal);
     scope.deadline(this.#timeoutMs);
     try {
-      const response = await this.#response(path === '/status' ? 'v1/status' : path === '' ? this.#root.slice(0, -1) : this.#root + path.replace(/^\//, ''), {
+      const response = await this.#response(path === '/status' ? 'v1/status' : path === '/accounts' ? 'v1/accounts' : path === '' ? this.#root.slice(0, -1) : this.#root + path.replace(/^\//, ''), {
         method: options.method ?? 'GET',
         headers: { ...options.headers, ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         body: options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),

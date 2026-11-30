@@ -17,6 +17,8 @@ const vanishedResource = (error: unknown) => error instanceof Error
     || ('code' in error && error.code === 'message_recalled'));
 export interface IntakeOptions {
   dbId: string;
+  consumerName?: string;
+  initialCursor?: 'zero' | 'newest';
   store: ContractStore;
   native: NativePort;
   converter: EventConverter;
@@ -40,7 +42,7 @@ export class Intake {
   #run?: Promise<void>;
   #reconnects: number[] = [];
   constructor(options: IntakeOptions) {
-    this.options = options; this.consumer = 'onebot-' + options.dbId;
+    this.options = options; this.consumer = options.consumerName || 'onebot-' + options.dbId;
     for (const endpoint of options.endpoints())
       options.store.setEndpointOutbox(endpoint.id, { ...endpoint.outbox, name: endpoint.name });
   }
@@ -65,6 +67,10 @@ export class Intake {
           store.setEndpointOutbox(endpoint.id, { ...endpoint.outbox, name: endpoint.name });
           if ((!endpoint.enabled && endpoint.outbox.whileDisabled === 'skip') || !prepared) continue;
           const events = converter.convert(prepared, endpoint);
+          if (event.kind === 'message.committed' && events.length === 0) store.appendEndpointLog({
+            endpoint_id: endpoint.id, at: new Date().toISOString(), kind: 'event', name: 'inbound_filtered', summary: 'policy_filtered',
+            result: 'filtered', detail: null, ms: null, cursor: event.cursor, send_key: null,
+          });
           // prepare/convert may refresh media state, but updated never creates another push.
           if (event.kind !== 'message.updated')
             events.forEach((item, eventIndex) => deliveries.push({ endpointId: endpoint.id, event: item, eventIndex }));
@@ -93,7 +99,12 @@ export class Intake {
         if (account.ownUsername) this.options.store.bind({
           serverId: status.serverId, accountId: account.id, ownUsername: account.ownUsername,
         });
-        const after = this.options.store.cursor(this.consumer);
+        let after = this.options.store.cursor(this.consumer);
+        if (this.options.initialCursor === 'newest' && after.updated_at === '1970-01-01T00:00:00.000Z') {
+          const cursor = await this.options.newestCursor();
+          this.options.store.acceptEvent(this.consumer, { cursor, kind: 'gateway.initial_cursor', createdAt: new Date().toISOString(), data: null }, []);
+          after = this.options.store.cursor(this.consumer);
+        }
         // Recover the commit/ACK crash window even if the next SSE has no events.
         if (after.persisted !== after.acked) {
           await this.options.native.ack(this.consumer, { cursor: after.persisted });
