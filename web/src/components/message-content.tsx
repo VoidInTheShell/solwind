@@ -52,10 +52,44 @@ function Tile({ icon: Icon, title, sub, right, className }: { icon: React.Compon
   );
 }
 
-/** 按类型目录的 render 字段渲染消息内容。compact 用于列表行。 */
-export function MessageContent({ m, compact }: { m: Message; compact?: boolean }) {
+/** 撤回者：后端给原生 ID；是发送者本人时显示其群名片/昵称。 */
+export function recaller(m: Message) {
+  if (!m.recalledBy) return undefined;
+  return m.sender && m.recalledBy === m.sender.id ? m.sender.card || m.sender.name : m.recalledBy;
+}
+
+/** 后端给的是 “N B”：换成 KB/MB；其他写法原样显示。 */
+function fmtSize(v?: string) {
+  const n = v && /^\d+ B$/.test(v) ? Number(v.slice(0, -2)) : NaN;
+  if (Number.isNaN(n)) return v;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+/** 后端给的是 “N s”：换成 m:ss；其他写法原样显示。 */
+function fmtDuration(v?: string) {
+  const n = v && /^\d+(\.\d+)?\s?s$/.test(v) ? Math.round(parseFloat(v)) : NaN;
+  if (Number.isNaN(n)) return v;
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+}
+
+/** 详情里媒体可点开；列表行（compact）本身是按钮，不嵌链接。 */
+function MediaLink({ url, compact, children }: { url?: string; compact?: boolean; children: React.ReactNode }) {
+  if (!url || compact) return <>{children}</>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className="w-fit hover:opacity-80">
+      {children}
+    </a>
+  );
+}
+
+/** 按类型目录的 render 字段渲染消息内容。compact 用于列表行。mediaUrl：Message.media.url 缺失时用保留的 OneBot 事件里的链接。 */
+export function MessageContent({ m, compact, mediaUrl }: { m: Message; compact?: boolean; mediaUrl?: string }) {
   const kind = messageKind(m.kind);
   const media = m.media ? <StateBadge domain="media" state={m.media.state} /> : null;
+  const url = m.media?.url ?? mediaUrl;
+  const size = fmtSize(m.media?.size);
+  const duration = fmtDuration(m.media?.duration);
 
   switch (kind.render) {
     case "text":
@@ -83,38 +117,52 @@ export function MessageContent({ m, compact }: { m: Message; compact?: boolean }
     case "image":
       return (
         <div className="flex items-end gap-2">
-          <div className="grid size-20 place-items-center rounded-md border bg-[repeating-linear-gradient(45deg,var(--muted),var(--muted)_6px,transparent_6px,transparent_12px)]">
-            <ImageIcon className="size-6 text-muted-foreground" />
-          </div>
+          <MediaLink url={url} compact={compact}>
+            <div className="grid size-20 place-items-center rounded-md border bg-[repeating-linear-gradient(45deg,var(--muted),var(--muted)_6px,transparent_6px,transparent_12px)]">
+              <ImageIcon className="size-6 text-muted-foreground" />
+            </div>
+          </MediaLink>
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             {media}
-            {m.media?.size}
+            {size}
           </div>
         </div>
       );
     case "sticker":
       return (
         <div className="flex items-center gap-2">
-          <div className="grid size-12 place-items-center rounded-md border bg-muted text-xl">🐻</div>
+          <MediaLink url={url} compact={compact}>
+            <div className="grid size-12 place-items-center rounded-md border bg-muted text-xl">🐻</div>
+          </MediaLink>
           <span className="text-xs text-muted-foreground">动画表情</span>
           {media}
         </div>
       );
     case "voice":
       return (
-        <div className="flex max-w-xs items-center gap-2 rounded-full border bg-background py-1 pr-3 pl-1">
-          <span className="grid size-6 place-items-center rounded-full bg-primary text-primary-foreground">
-            <Play className="size-3 fill-current" />
-          </span>
-          <AudioLines className="size-4 text-muted-foreground" />
-          <span className="text-xs tabular">{m.media?.duration}</span>
-          <span className="ml-auto">{media}</span>
-        </div>
+        <MediaLink url={url} compact={compact}>
+          <div className="flex max-w-xs items-center gap-2 rounded-full border bg-background py-1 pr-3 pl-1">
+            <span className="grid size-6 place-items-center rounded-full bg-primary text-primary-foreground">
+              <Play className="size-3 fill-current" />
+            </span>
+            <AudioLines className="size-4 text-muted-foreground" />
+            <span className="text-xs tabular">{duration}</span>
+            <span className="ml-auto">{media}</span>
+          </div>
+        </MediaLink>
       );
     case "video":
-      return <Tile icon={Video} title={`视频 · ${m.media?.duration ?? ""}`} sub={m.media?.size} right={media} />;
+      return (
+        <MediaLink url={url} compact={compact}>
+          <Tile icon={Video} title={duration ? `视频 · ${duration}` : "视频"} sub={size} right={media} />
+        </MediaLink>
+      );
     case "file":
-      return <Tile icon={FileText} title={m.media?.name ?? m.body} sub={m.media?.size} right={media} />;
+      return (
+        <MediaLink url={url} compact={compact}>
+          <Tile icon={FileText} title={m.media?.name ?? m.body} sub={size} right={media} />
+        </MediaLink>
+      );
     case "link":
     case "channels":
       return (
@@ -164,7 +212,7 @@ export function MessageContent({ m, compact }: { m: Message; compact?: boolean }
       return (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Undo2 className="size-3.5" />
-          {m.recalledBy ? `${m.recalledBy} 撤回了一条消息` : "消息已撤回"}
+          {recaller(m) ? `${recaller(m)} 撤回了一条消息` : "消息已撤回"}
         </p>
       );
     case "unsupported":

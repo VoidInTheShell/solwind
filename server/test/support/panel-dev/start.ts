@@ -75,13 +75,15 @@ const deliveriesFor = (i: number): Message['deliveries'] => [
 const messages: Message[] = [];
 const add = (m: Omit<Message, 'num' | 'deliveries'> & { deliveries?: Message['deliveries'] }) => messages.push({ ...m, num: numOf(m.id), deliveries: m.deliveries ?? deliveriesFor(messages.length) });
 for (let i = 0; i < 60; i++) add({ id: `msg_fixture_${String(i).padStart(3, '0')}`, at: ago(240 - i * 3), kind: 'M01', thread: thread(i % 2 ? T.g : T.a), sender: sender(i % 2 ? S.b : S.a), direction: 'incoming', body: `示例文本消息 #${i + 1}${i % 7 === 0 ? ' @示例机器人 ' : ''}`, ...(i % 7 === 0 && i % 2 ? { mentionsSelf: true } : {}) });
-add({ id: 'msg_fixture_img', at: ago(20), kind: 'M02', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: '[图片]', media: { state: 'available', size: '180 KB' } });
-add({ id: 'msg_fixture_voice', at: ago(18), kind: 'M03', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: '[语音]', media: { state: 'pending', duration: '0:04' } });
-add({ id: 'msg_fixture_file', at: ago(16), kind: 'M10', thread: thread(T.g), sender: sender(S.a), direction: 'incoming', body: '[文件] 示例.pdf', media: { state: 'expired', name: '示例.pdf', size: '1.2 MB' } });
+add({ id: 'msg_fixture_img', at: ago(20), kind: 'M02', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: '[图片]', media: { kind: 'image', state: 'available', size: '184320 B' } });
+add({ id: 'msg_fixture_voice', at: ago(18), kind: 'M03', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: '[语音]', media: { state: 'pending', duration: '4.2 s' } }); // no kind → no minted url: detail falls back to the retained payload
+add({ id: 'msg_fixture_file', at: ago(16), kind: 'M10', thread: thread(T.g), sender: sender(S.a), direction: 'incoming', body: '[文件] 示例.pdf', media: { kind: 'file', state: 'expired', name: '示例.pdf', size: '1258291 B' } });
+add({ id: 'msg_fixture_video', at: ago(15), kind: 'M05', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: '[视频]', media: { kind: 'video', state: 'unknown', size: '5242880 B', duration: '75 s' } });
+add({ id: 'msg_fixture_fwd', at: ago(13), kind: 'M13', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: '群聊的聊天记录', forward: { title: '群聊的聊天记录', lines: ['示例好友 A：第一行', '群名片 B：第二行'] } });
 add({ id: 'msg_fixture_quote', at: ago(14), kind: 'M16', thread: thread(T.g), sender: sender(S.a), direction: 'incoming', body: '同意', quote: { name: '群名片 B', text: '示例文本消息 #2' } });
 add({ id: 'msg_fixture_link', at: ago(12), kind: 'M09', thread: thread(T.oa), sender: sender({ id: 'gh_fixture_news', name: '示例公众号', peer: 'P07' }), direction: 'incoming', body: '示例文章', link: { title: '示例文章', desc: '一段合成摘要', source: '示例公众号' }, deliveries: [] });
 add({ id: 'msg_fixture_sys', at: ago(10), kind: 'M19', thread: thread(T.g), sender: null, direction: null, body: '“示例好友 B”修改群名为“示例群 1”' });
-add({ id: 'msg_fixture_recall', at: ago(8), kind: 'M21', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: '', recalledBy: '群名片 B' });
+add({ id: 'msg_fixture_recall', at: ago(8), kind: 'M21', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: '', recalledBy: 'wxid_fixture_peer02' });
 add({ id: 'msg_fixture_unsup', at: ago(6), kind: 'M99', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: '[未知消息]', unsupported: { type: '49', app: '2000' } });
 add({ id: 'msg_fixture_out', at: ago(4), kind: 'M01', thread: thread(T.a), sender: { id: 'wxid_fixture_self', num: 1234567890, name: '示例机器人', peer: 'P01' }, direction: 'outgoing', body: '这是本账号发出的示例消息', deliveries: [] });
 let liveSeq = 0;
@@ -91,9 +93,9 @@ for (const m of messages) {
   if (m.kind === 'M19' || m.kind === 'M21' || m.kind === 'M99' || m.id.endsWith('_000')) continue;
   if (Number(m.id.slice(-3)) % 3 === 0) continue;
   const group = m.thread.kind === 'T02';
-  const segment = m.kind === 'M02' ? [{ type: 'image', data: { file: 'fixture.jpg', url: 'http://127.0.0.1:5181/media/fixture_token_img' } }]
-    : m.kind === 'M03' ? [{ type: 'record', data: { file: 'fixture.amr', url: 'http://127.0.0.1:5181/media/fixture_token_voice' } }]
-    : m.kind === 'M10' ? [{ type: 'file', data: { file: 'fixture.pdf', name: '示例.pdf', url: 'http://127.0.0.1:5181/media/fixture_token_file' } }]
+  const segment = m.kind === 'M02' ? [{ type: 'image', data: { file: 'fixture.jpg', url: `http://127.0.0.1:${port}/media/fixture_token_img` } }]
+    : m.kind === 'M03' ? [{ type: 'record', data: { file: 'fixture.amr', url: `http://127.0.0.1:${port}/media/fixture_token_voice` } }]
+    : m.kind === 'M10' ? [{ type: 'file', data: { file: 'fixture.pdf', name: '示例.pdf', url: `http://127.0.0.1:${port}/media/fixture_token_file` } }]
     : [{ type: 'text', data: { text: m.body } }];
   events.set(m.id, { time: Math.floor(Date.parse(m.at) / 1000), self_id: 1234567890, post_type: 'message', message_type: group ? 'group' : 'private', sub_type: group ? 'normal' : 'friend', message_id: m.num, ...(group ? { group_id: m.thread.num } : {}), user_id: m.sender?.num ?? 0, message: segment, raw_message: m.body, font: 0, sender: { user_id: m.sender?.num ?? 0, nickname: m.sender?.name ?? '' }, wechat: { message_id: m.id } } as unknown as OneBotEvent);
 }
@@ -101,7 +103,7 @@ for (const m of messages) {
 const intents: SendIntentRow[] = [];
 const intent = (callerKey: string, part: number, state: string, min: number, extra: Partial<SendIntentRow> = {}) => intents.push({
   endpoint_id: 'fixture', key: `${callerKey}#${part}`, caller_key: callerKey, part_index: part, upstream_key: `fixture:${callerKey}#${part}`,
-  payload_hash: 'fixture', payload: '{}', action: 'send_group_msg', thread_id: '1000000001@chatroom', state,
+  payload_hash: 'fixture', payload: JSON.stringify(part === 1 ? { kind: 'image' } : { text: `示例发送内容（${callerKey}）` }), action: 'send_group_msg', thread_id: '1000000001@chatroom', state,
   native_send_id: state === 'accepted' ? `ns_fixture_${callerKey}_${part}` : null, native_job_id: null, message_num: null, server_id: null,
   error_code: null, failure_detail: null, created_at: ago(min), updated_at: ago(min), expires_at: null, ...extra,
 });
@@ -117,6 +119,21 @@ const intentRows = () => intents.map((r) => { const v = reviews.get(r.caller_key
 const threadNames = new Map([['1000000001@chatroom', '示例群 1'], ['wxid_fixture_peer01', '示例好友 A']]);
 const needsReviewSends = () => toSendDtos(intentRows().filter((r) => !reviews.has(r.caller_key)), threadNames).filter((s) => s.state === 'needs_review');
 
+// Sync operations: running for a few polls, then succeed (or fail with a code after `sync-fail`).
+let syncFails = false;
+const syncOps = new Map<string, { polls: number; fail: boolean }>();
+const startSync = (part: 'contacts' | 'groups') => {
+  const id = `op_fixture_${part}_${syncOps.size + 1}`;
+  syncOps.set(id, { polls: 0, fail: syncFails && part === 'groups' });
+  return { accountId: 'fixture', createdAt: now(), updatedAt: now(), id, kind: part === 'contacts' ? 'contact-sync' : 'group-sync', state: 'running', result: null };
+};
+const syncOperation = (id: string) => {
+  const s = syncOps.get(id); if (!s) throw Object.assign(new Error('missing'), { status: 404, code: 'operation_expired' });
+  s.polls++;
+  const done = s.polls >= (id.includes('groups') ? 3 : 2);
+  return { accountId: 'fixture', createdAt: now(), updatedAt: now(), id, kind: 'sync', state: !done ? 'running' : s.fail ? 'failed' : 'succeeded', result: done && s.fail ? { code: 'rate_limited' } : null };
+};
+
 const recorder = new UpstreamCallRecorder();
 const native = traceNativePort({
   status: async () => ({}),
@@ -127,9 +144,12 @@ const native = traceNativePort({
   connect: async () => { setSession({ kind: 'online' }); return op; },
   disconnect: async () => { setSession({ kind: 'disconnected', at: now() }); },
   logoutLocal: async () => { setSession({ kind: 'signed_out', reason: 'panel_logout', at: now(), step: 'awaiting_scan' }); state.account = null; },
-  syncContacts: async () => ({ ...op, id: 'op_fixture_contacts', kind: 'contact-sync' }),
-  syncGroups: async () => ({ ...op, id: 'op_fixture_groups', kind: 'group-sync' }),
+  syncContacts: async () => startSync('contacts'),
+  syncGroups: async () => startSync('groups'),
   threads: async () => ({ items: threads, nextCursor: null }),
+  group: async (id: string) => ({ id, ownerId: id === '1000000001@chatroom' ? 'wxid_fixture_self' : 'wxid_fixture_peer01', administratorIds: [], isInGroup: true }),
+  members: async (id: string) => ({ items: Array.from({ length: id === '1000000001@chatroom' ? 37 : 5 }, (_, i) => ({ username: `wxid_fixture_member${i}` })), nextCursor: null }),
+  operation: async (id: string) => syncOperation(id),
   message: async (id: string) => { const m = messages.find((x) => x.id === id); return m ? { body: m.body, recall: m.kind === 'M21' } : undefined; },
 } as unknown as NativePort, recorder);
 
@@ -159,6 +179,7 @@ const panel = await startPanel({
     avatar: async () => ({ bytes: PNG, contentType: 'image/png' }),
   },
   metrics, needsReview: () => needsReviewSends(),
+  mediaLink: (id, kind) => `http://127.0.0.1:${port}/media/fixture_${kind}_${encodeURIComponent(id)}`,
   sendStatus: async (_ep, key) => {
     const parts = intentRows().filter((r) => r.caller_key === key);
     return { idempotency_key: key, state: parts.some((p) => p.state === 'needs_review') ? 'needs_review' : parts[0]?.state ?? 'unknown', needs_review: parts.some((p) => p.state === 'needs_review'), parts: parts.map((p) => ({ key: p.upstream_key, state: p.state, ...(p.native_send_id ? { native_send_id: p.native_send_id } : {}), ...(p.native_job_id ? { job_id: p.native_job_id } : {}), ...(p.error_code ? { error_code: p.error_code } : {}), ...(p.state === 'inflight' ? { progress: 0.4 } : {}) })) };
@@ -166,7 +187,7 @@ const panel = await startPanel({
   cancelSend: async (_ep, key) => {
     const parts = intents.filter((r) => r.caller_key === key);
     // Upstream refuses anything it already started; only queued intents cancel.
-    if (!parts.every((p) => p.state === 'queued')) throw Object.assign(new Error('refused'), { status: 409, code: 'send_not_cancellable' });
+    if (!parts.every((p) => p.state === 'queued')) throw Object.assign(new Error('refused'), { status: 409, code: 'send_not_cancellable', upstreamMessage: '这条发送已经交给微信处理，不能再取消。' });
     for (const p of parts) p.state = 'cancelled';
   },
   endpointRuntime: (id) => ({ state: config.getEndpoint(id)?.['endpoints[].enabled'] ? 'connected' : 'disabled', clients: 1, outbox: { pending: 0, bytes: 0 } }),
@@ -193,7 +214,7 @@ function loginStep(next: string) {
 
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
-  scan | approve | expire | cursor-expired | review | message | log-off | log | activity | help`;
+  scan | approve | expire | cursor-expired | review | message | log-off | sync-fail | log | activity | help`;
 const scenarios: Record<string, () => void> = {
   online: () => { setDaemon({ kind: 'ready' }); setSession({ kind: 'online' }); },
   first_run: () => { state.account = null; setSession({ kind: 'first_run', step: 'awaiting_scan' }); },
@@ -213,6 +234,7 @@ const scenarios: Record<string, () => void> = {
   review: () => { const key = `k-review-${Date.now()}`; intent(key, 0, 'needs_review', 0, { failure_detail: '提交后连接中断，结果未知。' }); const s = needsReviewSends().find((x) => x.id.endsWith(key)); if (s) panel.streams.state({ event: 'send', data: s }); publish(); },
   message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); console.log('added message'); },
   'log-off': () => void config.patchGlobal(config.snapshot().revision, { 'messageLog.enabled': false }).then(() => console.log('messageLog.enabled=false')),
+  'sync-fail': () => { syncFails = !syncFails; console.log(`next group sync fails: ${syncFails}`); },
   log: () => panel.streams.log({ at: now(), level: 'warn', source: 'manager', text: 'fixture: manual log line' }),
   activity: () => panel.streams.activity({ at: now(), kind: 'action', endpoint: 'fixture', label: 'get_status', summary: 'fixture 调用 get_status', ok: true, ms: 3, payload: { params: {}, response: { status: 'ok', retcode: 0 } } }),
   help: () => console.log(HELP),

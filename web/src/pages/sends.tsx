@@ -6,10 +6,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { CopyText, KV, LoadError, Loading, Mono, PageHeader, StateBadge, fmtTime } from "@/components/common";
-import { STATE_LABEL } from "@/lib/catalog";
+import { STATE_LABEL, mediaPlaceholders } from "@/lib/catalog";
 import { DataTable, type RemotePaging } from "@/components/data-table";
 import { Avatar } from "@/components/badges";
-import { api, errorText, seg, useQuery } from "@/lib/api";
+import { ApiError, api, errorText, seg, useQuery } from "@/lib/api";
 import { useEndpoints, useOverview } from "@/lib/session";
 import type { Page, Send, SendQuery, SendStatusResult } from "@/lib/types";
 
@@ -94,7 +94,7 @@ function SendDetail({ id, onClose, onChanged }: { id: string | null; onClose: ()
   const q = useQuery(() => (id ? api.get<{ send: Send; status: SendStatusResult }>(`/api/sends/${seg(id)}`) : Promise.resolve(null)), [id]);
   const [busy, setBusy] = React.useState<"reconcile" | "cancel" | null>(null);
   const [confirmCancel, setConfirmCancel] = React.useState(false);
-  const [cancelError, setCancelError] = React.useState<string | null>(null);
+  const [cancelError, setCancelError] = React.useState<{ text: string; code?: string } | null>(null);
   React.useEffect(() => {
     setConfirmCancel(false);
     setCancelError(null);
@@ -123,8 +123,8 @@ function SendDetail({ id, onClose, onChanged }: { id: string | null; onClose: ()
       q.reload();
       onChanged();
     } catch (e) {
-      // 上游拒绝（已开始发送等）原样显示
-      setCancelError(errorText(e));
+      // 上游拒绝（已开始发送等）：显示上游自己的说明，错误码作次要信息
+      setCancelError(e instanceof ApiError ? { text: e.explanation ?? e.wording, code: e.explanation || e.wording !== e.code ? e.code : undefined } : { text: errorText(e) });
       setConfirmCancel(false);
       toast.error("取消失败", { description: errorText(e) });
     } finally {
@@ -167,7 +167,7 @@ function SendDetail({ id, onClose, onChanged }: { id: string | null; onClose: ()
                   ["端点", epName(d.send.endpoint)],
                   ["动作", <Mono>{d.send.action}</Mono>],
                   ["会话", d.send.thread],
-                  ["内容", d.send.summary || "—"],
+                  ["内容", d.send.summary ? mediaPlaceholders(d.send.summary) : "—"],
                   ["分段数", <span className="tabular">{d.send.parts}</span>],
                   ["幂等键", <CopyText value={d.send.key} />],
                   ["说明", detailText(d.send) ?? "—"],
@@ -211,7 +211,7 @@ function SendDetail({ id, onClose, onChanged }: { id: string | null; onClose: ()
           )}
         </SheetBody>
         {d && (
-          <SheetFooter className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <SheetFooter className="flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void reconcile()}>
               {busy === "reconcile" ? <Loader2 className="animate-spin" /> : <RefreshCw />}
               核对
@@ -234,7 +234,12 @@ function SendDetail({ id, onClose, onChanged }: { id: string | null; onClose: ()
                   </Button>
                 </div>
               ))}
-            {cancelError && <span className="text-xs text-error sm:basis-full">上游拒绝取消：{cancelError}</span>}
+            {cancelError && (
+              <span className="text-xs text-error sm:basis-full">
+                上游拒绝取消：{cancelError.text}
+                {cancelError.code && <span className="ml-1.5 font-mono text-muted-foreground">{cancelError.code}</span>}
+              </span>
+            )}
           </SheetFooter>
         )}
       </SheetContent>
@@ -290,7 +295,7 @@ export function SendsPage() {
             <div key={s.id} className="flex flex-col gap-2 rounded-md border bg-card p-3 sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">
-                  {s.thread} · <span className="font-normal text-muted-foreground">{s.summary}</span>
+                  {s.thread} · <span className="font-normal text-muted-foreground">{mediaPlaceholders(s.summary)}</span>
                 </div>
                 <div className="mt-0.5 text-xs text-muted-foreground">{s.detail}</div>
               </div>
@@ -365,7 +370,7 @@ export function SendsPage() {
               <>
                 <div className="truncate font-medium">{s.thread}</div>
                 <div className="truncate text-xs text-muted-foreground">
-                  {s.summary}
+                  {mediaPlaceholders(s.summary)}
                   {s.parts > 1 && ` · 拆成 ${s.parts} 条`}
                 </div>
                 {s.detail && !unresolved(s) && <div className={reviewOf(s) ? "mt-0.5 text-xs text-muted-foreground" : "mt-0.5 text-xs text-error"}>{detailText(s)}</div>}

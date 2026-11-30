@@ -7,21 +7,24 @@ export class ApiError extends Error {
   status: number;
   code: string;
   wording: string;
+  /** 上游自己的说明（如拒绝取消的原因），有就优先显示。 */
+  explanation?: string;
   fields?: Record<string, string>;
   constructor(status: number, body: PanelError["error"]) {
-    super(body.wording || body.code);
+    super(body.message || body.wording || body.code);
     this.status = status;
     this.code = body.code;
     this.wording = body.wording || body.code;
+    this.explanation = body.message || undefined;
     this.fields = body.fields;
   }
 }
 
-/** toast 描述用：接口错误附上 wording 或错误码。 */
+/** toast 描述用：接口错误附上上游说明或 wording，再附错误码。 */
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
     const fields = e.fields ? Object.entries(e.fields).map(([k, v]) => `${k}：${v}`).join("；") : "";
-    return [e.wording !== e.code ? e.wording : "", e.code, fields].filter(Boolean).join(" · ");
+    return [e.explanation ?? (e.wording !== e.code ? e.wording : ""), e.code, fields].filter(Boolean).join(" · ");
   }
   return e instanceof Error ? e.message : String(e);
 }

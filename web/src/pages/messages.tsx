@@ -7,9 +7,9 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CopyText, KV, LoadError, Loading, Mono, StateBadge, fmtNum, fmtTime } from "@/components/common";
-import { MessageContent } from "@/components/message-content";
+import { MessageContent, recaller } from "@/components/message-content";
 import { Avatar } from "@/components/badges";
-import { FILTER_CATEGORY_LABEL, MESSAGE_KINDS, ROLE_LABEL, messageKind, peerKind, threadKind, type FilterCategory } from "@/lib/catalog";
+import { FILTER_CATEGORY_LABEL, MESSAGE_KINDS, ROLE_LABEL, mediaPlaceholders, messageKind, peerKind, threadKind, type FilterCategory } from "@/lib/catalog";
 import type { Chat, ConfigSnapshot, Message, MessageQuery, OneBotEvent, Page } from "@/lib/types";
 import { api, seg, useQuery } from "@/lib/api";
 import { useAccount, useEndpoints } from "@/lib/session";
@@ -65,6 +65,8 @@ function mediaLinks(ev: OneBotEvent | null): { type: string; url: string; name?:
   return out;
 }
 const MEDIA_LABEL: Record<string, string> = { image: "图片", record: "语音", video: "视频", file: "文件" };
+/** Message.media.kind → OneBot 段类型（用于同一套标签）。 */
+const MEDIA_TYPE: Record<string, string> = { image: "image", voice: "record", video: "video", file: "file" };
 const MEDIA_RENDERS = new Set(["image", "voice", "video", "file", "sticker"]);
 
 function DeliveryDots({ m }: { m: Message }) {
@@ -93,7 +95,8 @@ function Detail({ base, policy, onClose }: { base: Message | null; policy: LogPo
   const m = q.data?.message ?? base;
   const onebot = q.data ? q.data.onebot : null;
   const kind = messageKind(m.kind);
-  const links = mediaLinks(onebot);
+  // Message.media.url 优先（每次读取现签发）；没有时用保留的 OneBot 事件里的链接
+  const links = m.media?.url ? [{ type: MEDIA_TYPE[m.media.kind ?? ""] ?? "file", url: m.media.url, ...(m.media.name ? { name: m.media.name } : {}) }] : mediaLinks(onebot);
   const eventEmpty =
     m.deliveries.length === 0
       ? "这条消息没有推送给任何端点，没有 OneBot 事件。"
@@ -123,7 +126,7 @@ function Detail({ base, policy, onClose }: { base: Message | null; policy: LogPo
             </TabsList>
             <TabsContent value="content" className="flex flex-col gap-5">
               <div className="rounded-lg border bg-muted/30 p-4">
-                <MessageContent m={m} />
+                <MessageContent m={m} mediaUrl={links[0]?.url} />
               </div>
               <KV
                 items={[
@@ -214,6 +217,11 @@ const CATS: (FilterCategory | "all")[] = ["all", "chat", "system", "unsupported"
 
 const CHAT_PAGE = 50 as const;
 
+function preview(l: NonNullable<Chat["lastMessage"]>) {
+  const text = mediaPlaceholders(l.text);
+  return l.sender ? `${l.sender}：${text}` : text;
+}
+
 function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | null) => void; allTotal: number | null }) {
   const account = useAccount();
   const [q, setQ] = React.useState("");
@@ -280,12 +288,12 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
         ) : (
           <div className="flex flex-col gap-0.5">
             {list.map((c) => (
-              // 后端没有会话的最后一条消息：副标题显示会话类型和数字号，不编造预览
+              // 副标题：最后一条消息（“发送者：内容”）；没有记录或没有可显示的文字（撤回、正文不记录）时显示会话类型和数字号
               <Item
                 key={c.id}
                 id={c.id}
                 title={c.name}
-                sub={`${threadKind(c.kind).name} · ${c.num}`}
+                sub={c.lastMessage?.text ? preview(c.lastMessage) : `${threadKind(c.kind).name} · ${c.num}`}
                 time={c.lastAt ? fmtTime(c.lastAt).slice(0, 5) : undefined}
                 badge={threadKind(c.kind).short}
                 forward={c.forward}
@@ -307,7 +315,7 @@ function SystemLine({ m, onOpen }: { m: Message; onOpen: () => void }) {
     <div className="flex justify-center py-1">
       <button type="button" onClick={onOpen} className="max-w-[85%] rounded-md bg-muted px-3 py-1.5 text-center text-xs text-muted-foreground hover:bg-accent">
         <span className="mr-1.5 rounded border bg-background px-1 text-[10px]">{k.name}</span>
-        {k.render === "recalled" ? (m.recalledBy ? `“${m.recalledBy}”撤回了一条消息` : "消息已撤回") : m.body}
+        {k.render === "recalled" ? (recaller(m) ? `“${recaller(m)}”撤回了一条消息` : "消息已撤回") : m.body}
         <span className="ml-2 font-mono tabular opacity-70">{fmtTime(m.at).slice(0, 5)}</span>
       </button>
     </div>

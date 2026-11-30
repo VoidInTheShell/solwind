@@ -7,8 +7,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { CopyText, LoadError, Loading, Mono, PageHeader, fmtNum, fmtTime } from "@/components/common";
 import { Avatar, MiniBar, PeerBadge, RoleBadge, ThreadBadge } from "@/components/badges";
 import { DataTable, type Column, type RemotePaging } from "@/components/data-table";
-import { THREAD_KINDS, threadKind } from "@/lib/catalog";
-import type { Chat, Page } from "@/lib/types";
+import { THREAD_KINDS, stateLabel, threadKind } from "@/lib/catalog";
+import type { Chat, Page, PanelRoutes } from "@/lib/types";
 import { api, errorText, seg, useQuery } from "@/lib/api";
 import { useEndpoints } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -54,6 +54,9 @@ function Effective({ c }: { c: Chat }) {
 /** 列 id → 后端排序字段（Chat DTO 字段名）。 */
 const SORT_FIELD: Record<string, string> = { name: "name", id: "id", num: "num", members: "members", role: "myRole", in24h: "in24h", last: "lastAt" };
 const PAGE_SIZES = [10, 20, 50];
+const SYNC_POLL_MS = 1500;
+type SyncStatus = PanelRoutes["GET /api/chats/sync/:id"]["response"];
+const syncPart = (p: SyncStatus["contacts"]) => `${stateLabel("operation", p.state)}${p.code ? `（${p.code}）` : ""}`;
 
 export function ChatsPage() {
   const [kind, setKind] = React.useState("all");
@@ -95,15 +98,32 @@ export function ChatsPage() {
       setSaving(null);
     }
   };
+  // 卸载后停止轮询
+  const alive = React.useRef(true);
+  React.useEffect(() => () => void (alive.current = false), []);
   const sync = async () => {
     setSyncing(true);
+    const t = toast.loading("正在同步联系人与群…");
     try {
-      await api.post<{ operationId: string }>("/api/chats/sync");
-      toast.success("已请求同步联系人与群", { description: "在后台进行，完成后刷新列表即可看到。" });
+      const { operationId } = await api.post<{ operationId: string }>("/api/chats/sync");
+      for (;;) {
+        await new Promise((r) => setTimeout(r, SYNC_POLL_MS));
+        if (!alive.current) return;
+        const s = await api.get<SyncStatus>(`/api/chats/sync/${seg(operationId)}`);
+        const description = `联系人：${syncPart(s.contacts)} · 群：${syncPart(s.groups)}`;
+        if (s.state === "running") {
+          toast.loading("正在同步联系人与群…", { id: t, description });
+          continue;
+        }
+        if (s.state === "succeeded") toast.success("联系人与群已同步", { id: t, description });
+        else toast.error("同步未完成", { id: t, description });
+        data.reload();
+        return;
+      }
     } catch (e) {
-      toast.error("同步请求失败", { description: errorText(e) });
+      toast.error("同步失败", { id: t, description: errorText(e) });
     } finally {
-      setSyncing(false);
+      if (alive.current) setSyncing(false);
     }
   };
 
@@ -143,7 +163,7 @@ export function ChatsPage() {
           <span className="text-muted-foreground">—</span>
         ),
     },
-    { id: "role", header: "我的角色", sort: (c) => ({ owner: 0, admin: 1, member: 2 })[c.myRole ?? ""] ?? 3, cell: (c) => (c.members ? <RoleBadge role={c.myRole ?? "member"} /> : <span className="text-muted-foreground">—</span>) },
+    { id: "role", header: "我的角色", sort: (c) => ({ owner: 0, admin: 1, member: 2 })[c.myRole ?? ""] ?? 3, cell: (c) => (c.myRole ? <RoleBadge role={c.myRole} /> : <span className="text-muted-foreground">—</span>) },
     {
       id: "in24h",
       header: "消息 · 24h",

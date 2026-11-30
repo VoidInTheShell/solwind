@@ -127,7 +127,7 @@ export const ROLE_LABEL: Record<string, string> = {
 
 // 状态枚举 S01–S08 → 语义级别
 export const STATE_LEVEL: Record<string, Record<string, Level>> = {
-  media: { pending: "progress", available: "ok", expired: "warn", unsupported: "neutral" },
+  media: { pending: "progress", available: "ok", expired: "warn", unsupported: "neutral", unknown: "neutral" },
   // 发送记录汇总状态 + 上游 send-status 的分段状态（prepared/inflight/running/conflict）
   send: { queued: "progress", prepared: "progress", submitting: "progress", inflight: "progress", running: "progress", accepted: "ok", failed: "error", conflict: "error", needs_review: "review", cancelled: "neutral" },
   operation: { queued: "progress", running: "progress", succeeded: "ok", failed: "error", cancelled: "neutral", needs_review: "review", awaiting_scan: "waiting", awaiting_approval: "waiting" },
@@ -172,7 +172,7 @@ export const STATE_LABEL: Record<string, string> = {
 /** 同一个取值在不同领域含义不同时，按领域覆盖文案。 */
 export const STATE_LABEL_BY_DOMAIN: Record<string, Record<string, string>> = {
   delivery: { pending: "待投递" },
-  media: { pending: "待下载" },
+  media: { pending: "待下载", unknown: "状态未知" },
   endpoint: { error: "连接错误" },
 };
 export const stateLabel = (domain: string, state: string) => STATE_LABEL_BY_DOMAIN[domain]?.[state] ?? STATE_LABEL[state] ?? state;
@@ -192,3 +192,7 @@ export const EVENT_KINDS = [
   { id: "E12", kind: "account.updated" },
   { id: "E13", kind: "login.progress" },
 ];
+
+/** 后端对没有文字的媒体给 “[image]” 这类占位（会话预览、发送摘要）：换成中文。 */
+const MEDIA_PLACEHOLDER: Record<string, string> = { image: "图片", voice: "语音", record: "语音", video: "视频", file: "文件" };
+export const mediaPlaceholders = (text: string) => text.replace(/\[(image|voice|record|video|file)\]/g, (_, k: string) => `[${MEDIA_PLACEHOLDER[k]}]`);
