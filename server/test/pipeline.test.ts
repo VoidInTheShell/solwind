@@ -25,7 +25,8 @@ function endpoint(id: string, patch: Partial<EndpointConfig> = {}): EndpointConf
     url: '', accessToken: '', allowQueryToken: false, messageFormat: 'array', reportSelfMessage: false,
     heartbeatIntervalMs: 0, reconnectIntervalMs: 10, role: 'Universal', enableWebSocket: true,
     maxPayloadBytes: 0, maxConnections: 32, post: { timeoutMs: 100, secret: 'fixture-secret', quickOperation: false },
-    outbox: { maxMB: 16, onFull: 'drop_oldest', whileDisabled: 'skip' }, ...patch } as EndpointConfig;
+    outbox: { maxMB: 16, onFull: 'drop_oldest', whileDisabled: 'skip' },
+    compat: { identity: 'solwind', voiceFormat: 'inherit' }, ...patch } as EndpointConfig;
 }
 async function fixture(t: test.TestContext, endpoints = [endpoint('fixture_a')]) {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-'));

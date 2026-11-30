@@ -91,7 +91,7 @@ test('uncertain errors, native busy, version compatibility, capability wire and 
   const h = setup({ send: async () => { throw Error('lost response'); } });
   assert.equal((await h.send()).wording, 'send_uncertain');
   assert.equal((await h.invoke('get_version_info')).data.platform, 'wechat'); h.ep.compat.identity = 'napcat'; assert.equal((await h.invoke('get_version_info')).data.app_name, 'NapCat');
-  assert.deepEqual((await h.invoke('wechat_get_capabilities')).data.segments, ['text', 'at', 'reply']);
+  assert.deepEqual((await h.invoke('wechat_get_capabilities')).data.segments, ['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share', 'location', 'wechat_forward']);
   const row = h.store.message(binding.accountId, 'fixture_message'); const view = await h.invoke('get_msg', { message_id: row.num }); assert.equal(view.data.sender.wechat.platform, 'wechat');
   const busy = setup({ account: async () => ({ authenticated: false }), send: async () => { throw Error('must not send'); } }); assert.equal((await busy.send()).retcode, 1503);
 });

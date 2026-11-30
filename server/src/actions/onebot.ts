@@ -4,21 +4,27 @@ import type { StorePort, StoreBinding, InvocationIdentity, ActionDispatcher, Sen
 import type { EndpointConfig } from '../contract/config.ts';
 import type { ActionRequest, ActionResponse, ActionName, CapabilityResult, SendPendingData, SendStatusResult } from '../contract/onebot.ts';
 import { normalizeOutgoingMessage, planOutboundParts, parseOneBotId, MessageValidationError } from '../message/index.ts';
+import { Resources, allPages } from './resources.ts';
+import { MediaService } from '../media/service.ts';
+import type { NativeGroupMember } from '../contract/native.ts';
 import { TextEventConverter } from '../inbound/converter.ts';
 
-const actions: ActionName[] = ['get_login_info', 'get_status', 'get_version_info', 'send_private_msg', 'send_group_msg', 'send_msg', 'get_msg', 'wechat_resolve_id', 'wechat_get_send_status', 'wechat_get_capabilities'];
+const actions: ActionName[] = ['get_friend_list', 'get_stranger_info', 'get_group_list', 'get_group_info', 'get_group_member_list', 'get_group_member_info', 'delete_msg', 'get_image', 'get_record', 'get_file', 'get_group_file_url', 'get_private_file_url', 'can_send_image', 'can_send_record', 'get_group_msg_history', 'get_friend_msg_history', 'wechat_send_share', 'get_login_info', 'get_status', 'get_version_info', 'send_private_msg', 'send_group_msg', 'send_msg', 'get_msg', 'wechat_resolve_id', 'wechat_get_send_status', 'wechat_get_capabilities'];
 const unsupported = ['set_group_ban', 'set_group_whole_ban', 'set_group_admin', 'send_group_forward_msg', 'send_private_forward_msg', 'send_poke'];
 function fail(wording: string, message: string, retcode: 1400 | 1403 | 1404 | 1500 | 1503 | 1504 = 1400): never { throw new MessageValidationError(wording, message, retcode); }
 export interface DispatcherOptions {
   native: NativePort; store: StorePort; binding: StoreBinding;
   endpoint: (id: string) => EndpointConfig; panelEndpoint: EndpointConfig;
+  media?: MediaService;
   sendTimeoutMs: number; version?: string;
 }
 export class OneBotDispatcher implements ActionDispatcher {
   readonly converter: TextEventConverter;
+  readonly media: MediaService;
+  readonly resources: Resources;
   readonly active = new Map<string, Promise<unknown>>();
   readonly options: DispatcherOptions;
-  constructor(options: DispatcherOptions) { this.options = options; this.converter = new TextEventConverter(options.native, options.store, options.binding); }
+  constructor(options: DispatcherOptions) { this.options = options; this.media = options.media ?? new MediaService(options.native); this.resources = new Resources(options.native, options.store); this.converter = new TextEventConverter(options.native, options.store, options.binding, this.media); }
   async invoke(request: ActionRequest, identity: InvocationIdentity): Promise<ActionResponse> {
     try {
       const endpoint = identity.kind === 'endpoint' ? this.options.endpoint(identity.endpointId) : this.options.panelEndpoint;
@@ -33,6 +39,64 @@ export class OneBotDispatcher implements ActionDispatcher {
   async execute(request: ActionRequest, endpoint: EndpointConfig): Promise<unknown> {
     const { native, store, binding } = this.options;
     switch (request.action) {
+      case 'get_friend_list': return this.resources.friends();
+      case 'get_stranger_info': return this.resources.friend(await native.contact(this.resources.peer('user', request.params.user_id)));
+      case 'get_group_list': return this.resources.groups();
+      case 'get_group_info': return this.resources.group(await native.group(this.resources.peer('group', request.params.group_id)));
+      case 'get_group_member_list': {
+        const id = this.resources.peer('group', request.params.group_id), group = await native.group(id);
+        return (await allPages(query => native.members(id, query))).filter((m): m is NativeGroupMember => 'username' in m).map(m => this.resources.member(group, m));
+      }
+      case 'get_group_member_info': {
+        const id = this.resources.peer('group', request.params.group_id), user = this.resources.peer('user', request.params.user_id);
+        const [group, lookup] = await Promise.all([native.group(id), native.member(id, user)]);
+        if (!lookup.member) fail('member_unavailable', 'Member details are unavailable.');
+        return this.resources.member(group, lookup.member);
+      }
+      case 'can_send_image': case 'can_send_record': return { yes: (await native.capabilities()).mediaKinds.includes(request.action === 'can_send_image' ? 'image' : 'voice') };
+      case 'get_image': return this.media.result(request.params.file);
+      case 'get_record': return this.media.result(request.params.file, request.params.out_format ?? (endpoint.compat.voiceFormat && endpoint.compat.voiceFormat !== 'inherit' ? endpoint.compat.voiceFormat : this.media.config.voice.transcodeFormat), true);
+      case 'get_file': return this.media.result(request.params.file_id);
+      case 'get_group_file_url': case 'get_private_file_url': return { url: (await this.media.result(request.params.file_id)).url };
+      case 'delete_msg': {
+        if (!endpoint.policy.actions.recall) fail('action_forbidden', 'Recall is disabled for this endpoint.', 1403);
+        const row = store.nativeMessage(parseOneBotId(request.params.message_id));
+        if (!row) fail('unknown_id', 'Message does not exist or has expired.');
+        const message = await native.message(row.native);
+        if (message.direction !== 'outgoing' || !message.serverId) fail('recall_forbidden', 'Only own messages can be recalled.', 1403);
+        let operation = await native.recall(message.id, { serverId: message.serverId }, { 'Idempotency-Key': `recall:${message.id}` });
+        const deadline = Date.now() + this.options.sendTimeoutMs;
+        while (!['completed', 'succeeded', 'failed', 'cancelled', 'expired', 'rejected', 'needs_login', 'needs_review'].includes(operation.state) && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 50)); operation = await native.operation(operation.id);
+        }
+        if (!['completed', 'succeeded'].includes(operation.state)) fail('recall_failed', 'Upstream did not confirm the recall.', 1500);
+        return null;
+      }
+      case 'get_group_msg_history': case 'get_friend_msg_history': {
+        const p = request.params, thread = 'group_id' in p ? this.resources.peer('group', p.group_id) : this.resources.peer('user', p.user_id);
+        const count = p.count ?? 20;
+        if (!Number.isSafeInteger(count) || count < 1) fail('invalid_count', 'Count must be positive.');
+        const anchor = p.message_seq ? store.nativeMessage(parseOneBotId(p.message_seq)) : undefined;
+        if (p.message_seq && (!anchor || anchor.thread_id !== thread)) fail('unknown_id', 'History anchor does not exist in this conversation.');
+        let cursor: string | null = null, found = !anchor;
+        const messages = [];
+        do {
+          const page = await native.history(thread, { cursor }); cursor = page.nextCursor;
+          for (const item of page.items) {
+            if (!('threadId' in item)) continue;
+            if (!found) { if (item.id === anchor!.native) found = true; continue; }
+            const prepared = await this.converter.prepareMessage(item, { kind: 'message.updated', createdAt: item.createdAt ?? new Date().toISOString(), cursor: '', data: { messageId: item.id, threadId: thread } });
+            messages.push(store.transaction(() => this.converter.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat)));
+            if (messages.length >= count) break;
+          }
+        } while (cursor && messages.length < count);
+        if (!found) fail('history_anchor_unavailable', 'The anchor is no longer available in upstream history.');
+        return { messages };
+      }
+      case 'wechat_send_share': {
+        const p = request.params;
+        return this.send({ action: 'send_msg', params: { ...('group_id' in p && p.group_id !== undefined ? { group_id: p.group_id } : { user_id: p.user_id! }), idempotency_key: p.idempotency_key, message: [{ type: 'share', data: { url: p.url, title: p.title, content: p.content, image: p.image } }] } }, endpoint);
+      }
       case 'get_version_info': return { app_name: { solwind: 'SolWind', snowluma: 'SnowLuma', napcat: 'NapCat' }[endpoint.compat.identity], app_version: this.options.version ?? '0.1.0', protocol_version: 'v11', platform: 'wechat' };
       case 'get_status': { const account = await native.account(); return { online: account.authenticated && account.connection === 'connected', good: account.authenticated && account.connection === 'connected' }; }
       case 'get_login_info': { const account = await native.account(); const id = account.ownUsername ?? binding.ownUsername; const contact = await native.contact(id).catch(() => undefined); return { user_id: store.peer('user', id).num, nickname: contact?.nickname || contact?.displayName || id, wechat: { platform: 'wechat', user: id } }; }
@@ -41,7 +105,7 @@ export class OneBotDispatcher implements ActionDispatcher {
         if (!row) fail('unknown_id', 'Message does not exist or has expired.');
         const message = await native.message(row.native);
         const prepared = await this.converter.prepareMessage(message, { kind: 'message.updated', createdAt: message.createdAt ?? new Date().toISOString(), cursor: '', data: { messageId: message.id, threadId: message.threadId } });
-        return store.transaction(() => this.converter.view(prepared, endpoint.messageFormat));
+        return store.transaction(() => this.converter.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat));
       }
       case 'wechat_resolve_id': {
         const p = request.params;
@@ -57,7 +121,7 @@ export class OneBotDispatcher implements ActionDispatcher {
       }
       case 'wechat_get_capabilities': {
         const caps = await native.capabilities();
-        const result: CapabilityResult = { platform: 'wechat', actions: actions.filter(a => !endpoint.policy.actions.deny.includes(a) && (endpoint.policy.actions.send || !a.startsWith('send_'))), segments: ['text', 'at', 'reply'], unsupported_actions: unsupported, media: { image: false, record: false, video: false, file: false, upload_max_bytes: caps.mediaUploadMaxBytes, send_max_bytes: caps.mediaSendMaxBytes } };
+        const result: CapabilityResult = { platform: 'wechat', actions: actions.filter(a => !endpoint.policy.actions.deny.includes(a) && (endpoint.policy.actions.send || !a.startsWith('send_') && a !== 'wechat_send_share') && (a !== 'delete_msg' || endpoint.policy.actions.recall)), segments: ['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share', 'location', 'wechat_forward'], unsupported_actions: unsupported, media: { image: caps.mediaKinds.includes('image'), record: caps.mediaKinds.includes('voice'), video: caps.mediaKinds.includes('video'), file: caps.mediaKinds.includes('file'), upload_max_bytes: caps.mediaUploadMaxBytes, send_max_bytes: caps.mediaSendMaxBytes } };
         return result;
       }
       case 'wechat_get_send_status': return this.inspect(endpoint.id, request.params.idempotency_key);
@@ -102,21 +166,25 @@ export class OneBotDispatcher implements ActionDispatcher {
         const fresh = row.state === 'prepared';
         store.updateSend(endpoint.id, row.key, { state: 'inflight' });
         work = (async () => {
+          let submitted = !fresh;
           try {
             if (fresh) { const account = await native.account(); if (!account.authenticated || account.connection !== 'connected') { store.updateSend(endpoint.id, row.key, { state: 'failed', error_code: 'account_not_ready' }); return; } }
-            let response = fresh ? await native.send(part.request, { 'Idempotency-Key': row.upstream_key }) : await native.sendByKey(row.upstream_key);
+            const outgoing = fresh ? part.kind === 'text' ? part.request : await this.media.outbound(part.request, peer.native, deadline) : undefined;
+            if (fresh && Date.now() >= deadline) throw new MessageValidationError('media_prepare_timeout', 'Media preparation timed out before sending.', 1500);
+            submitted = true;
+            let response = fresh ? await this.media.retry(() => native.send(outgoing!, { 'Idempotency-Key': row.upstream_key }), deadline) : row.native_job_id ? await native.job(row.native_job_id) : await native.sendByKey(row.upstream_key);
             this.record(row, response);
-            while (!['accepted', 'failed', 'cancelled', 'needs_review'].includes(response.state) && Date.now() < deadline) {
+            while (!['accepted', 'failed', 'cancelled', 'needs_review'].includes(store.send(endpoint.id, key).find(item => item.key === row.key)!.state) && Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline - Date.now()))));
               if (Date.now() >= deadline) break;
-              response = await native.sendByKey(row.upstream_key);
+              response = 'phase' in response ? await native.job(response.id) : await native.sendByKey(row.upstream_key);
               this.record(row, response);
             }
           } catch (error) {
             const code = nativeCode(error);
             const current = store.send(endpoint.id, key).find(item => item.key === row.key)!;
             if (current.native_send_id && !code) return;
-            store.updateSend(endpoint.id, row.key, { state: code === 'idempotency_conflict' ? 'conflict' : code === 'account_not_ready' || code === 'account_busy' ? 'failed' : 'needs_review', error_code: code ?? 'send_uncertain' });
+            store.updateSend(endpoint.id, row.key, { state: code === 'idempotency_conflict' ? 'conflict' : !submitted || nativeStatus(error) === 503 || nativeStatus(error) === 410 || nativeStatus(error) === 409 || code === 'account_not_ready' || code === 'account_busy' ? 'failed' : 'needs_review', error_code: code ?? (error instanceof MessageValidationError ? error.wording : !submitted ? 'media_prepare_failed' : 'send_uncertain') });
           }
         })();
         this.active.set(activeKey, work);
@@ -136,25 +204,28 @@ export class OneBotDispatcher implements ActionDispatcher {
   }
   record(row: SendIntentRow, response: NativeSendResponse): void {
     const { store, binding } = this.options;
-    const local = 'localMessageId' in response ? response.localMessageId : null;
+    const result = 'result' in response && typeof response.result === 'object' && response.result !== null ? response.result : {};
+    const local = 'localMessageId' in response ? response.localMessageId : 'messageIds' in result && Array.isArray(result.messageIds) && typeof result.messageIds[0] === 'string' ? result.messageIds[0] : null;
+    const responseState = response.state === 'completed' || response.state === 'succeeded' ? 'accepted' : response.state;
     const existing = store.send(row.endpoint_id, row.caller_key).find(item => item.key === row.key)!;
     if (['accepted', 'failed', 'cancelled'].includes(existing.state) && !['accepted', 'failed', 'cancelled'].includes(response.state)) return;
-    const state = response.state === 'accepted' && !local ? 'inflight' : ['accepted', 'failed', 'cancelled', 'needs_review'].includes(response.state) ? response.state : 'inflight';
+    const state = responseState === 'accepted' && !local ? 'inflight' : ['accepted', 'failed', 'cancelled', 'needs_review'].includes(responseState) ? responseState : 'inflight';
     store.updateSend(row.endpoint_id, row.key, { state, native_send_id: response.id, native_job_id: 'phase' in response ? response.id : null,
       message_num: local ? store.message(binding.accountId, local, { threadId: row.thread_id, serverId: 'serverId' in response ? response.serverId : null }).num : null,
-      error_code: 'errorCode' in response ? response.errorCode : null });
+      error_code: 'errorCode' in response ? response.errorCode : response.reason });
   }
   async inspect(endpointId: string, key: string): Promise<SendStatusResult> {
     const { store, native } = this.options;
     const rows = store.send(endpointId, key);
     if (!rows.length) fail('send_not_found', 'No send exists for this key.', 1400);
-    await Promise.all(rows.filter(row => row.state === 'inflight' || row.state === 'needs_review').map(async row => { try { this.record(row, await native.sendByKey(row.upstream_key)); } catch { /* A failed read cannot prove a send failed. */ } }));
+    await Promise.all(rows.filter(row => row.state === 'inflight' || row.state === 'needs_review').map(async row => { try { this.record(row, row.native_job_id ? await native.job(row.native_job_id) : await native.sendByKey(row.upstream_key)); } catch { /* A failed read cannot prove a send failed. */ } }));
     const current = store.send(endpointId, key);
     const states = current.map(r => r.state === 'prepared' ? 'inflight' : r.state === 'conflict' ? 'failed' : r.state);
     const state = states.find(s => s === 'needs_review') ?? states.find(s => s === 'failed' || s === 'cancelled') ?? states.find(s => s !== 'accepted') ?? 'accepted';
     return { idempotency_key: key, state, needs_review: state === 'needs_review', parts: current.map(r => ({ key: r.key, state: r.state === 'prepared' ? 'inflight' : r.state === 'conflict' ? 'failed' : r.state, ...(r.native_send_id ? { native_send_id: r.native_send_id } : {}), ...(r.native_job_id ? { job_id: r.native_job_id } : {}), ...(r.message_num !== null ? { message_id: r.message_num } : {}), ...(r.error_code ? { error_code: r.error_code } : {}) })) };
   }
 }
+function nativeStatus(error: unknown): number | undefined { return typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number' ? error.status : undefined; }
 function nativeCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
   if ('code' in error && typeof error.code === 'string') return error.code;

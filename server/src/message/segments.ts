@@ -24,7 +24,7 @@ import { escapeCQText, formatCQ, MessageValidationError } from './cq.ts';
 
 export const MENTION_SEPARATOR = '\u2005';
 const MAX_MENTION_LABEL_BYTES = 1024;
-const B1_SUPPORTED_OUTBOUND_SEGMENTS = new Set(['text', 'at', 'reply']);
+const B1_SUPPORTED_OUTBOUND_SEGMENTS = new Set(['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share']);
 const VOICE_HEADER_RE = /^#!(?:OPUS_RAW|AMR|SILK)/;
 const ALL_LABELS = new Set(['all', 'All', 'ALL', '所有人', '全体成员']);
 
@@ -32,6 +32,7 @@ export interface InboundSegmentContext {
   isGroup: boolean;
   resolveUserId: (nativeUserId: string) => OneBotId;
   resolveQuotedMessageId?: (quote: NativeQuoteReference) => OneBotId | undefined;
+  mediaSegments?: MessageSegment[];
   mentionNamesByUserId?: ReadonlyMap<string, readonly string[]>;
 }
 
@@ -52,7 +53,7 @@ export interface PlannedTextPart {
 }
 
 export interface OutboundPlanResult {
-  parts: PlannedTextPart[];
+  parts: (PlannedTextPart | { kind: 'media'; request: MessageSegment })[];
   droppedSegments: string[];
 }
 
@@ -338,6 +339,11 @@ export function convertInboundMessageSegments(
   message: NativeMessage,
   ctx: InboundSegmentContext,
 ): ConvertedInboundContent {
+  let mapped = ctx.mediaSegments;
+  if (message.type === 49 && message.appMessageType === 5 && message.link?.url) mapped = [{ type: 'share', data: { url: message.link.url, title: message.link.title ?? '', content: message.link.description ?? undefined } }];
+  if (message.type === 48 && message.location) mapped = [{ type: 'location', data: { lat: message.location.latitude, lon: message.location.longitude, title: message.location.name ?? undefined, content: message.location.address ?? undefined } }];
+  if (message.type === 49 && [19, 40].includes(message.appMessageType ?? 0)) mapped = [{ type: 'wechat_forward', data: { summary: unsupportedSummary(message) } }];
+  if (mapped) return { segments: mapped, rawMessage: formatCQ(mapped), isUnsupported: false };
   if (!isTextPathMessage(message)) {
     const summary = unsupportedSummary(message);
     const unsupported: UnsupportedSegment = {
@@ -439,17 +445,18 @@ export async function planOutboundParts(
   const runs: (MessageSegment | UnknownSegment)[][] = [];
   for (const segment of kept) {
     const current = runs.at(-1);
-    if (current) {
+    if (current && ['text', 'at', 'reply'].includes(segment.type) && current.every(s => ['text', 'at', 'reply'].includes(s.type))) {
       current.push(segment);
     } else {
       runs.push([segment]);
     }
   }
 
-  const parts: PlannedTextPart[] = [];
+  const parts: OutboundPlanResult['parts'] = [];
   let checkedMentionAll = false;
 
   for (const run of runs) {
+    if (run.length === 1 && !['text', 'at', 'reply'].includes(run[0]!.type)) { parts.push({ kind: 'media', request: run[0] as MessageSegment }); continue; }
     let text = '';
     let quote: QuoteSendReference | undefined;
     let seenReply = false;

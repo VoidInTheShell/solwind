@@ -29,6 +29,7 @@ export interface PanelOptions {
   recorder?: UpstreamCallRecorder; streams?: PanelStreams;
   host?: string; port?: number; webRoot?: string; bootstrapToken?: string;
   /** Exact public origin when terminated by a trusted reverse proxy; never trust forwarded headers. */
+  mediaRoute?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
   publicOrigin?: string; version?: string;
 }
 function text(value: unknown, field: string): string {
@@ -133,6 +134,7 @@ export async function startPanel(options: PanelOptions) {
     validate(req);
     const raw = req.url ?? '/'; if (!raw.startsWith('/') || raw.startsWith('//') || /[\\\x00-\x20\x7f]/.test(raw)) fail('invalid_request',400);
     const u = new URL(raw,'http://panel.invalid'), path = u.pathname, method = req.method;
+    if (path.startsWith('/media/') && options.mediaRoute && await options.mediaRoute(req, res)) return;
     if (!path.startsWith('/api/')) return staticFile(req,res,raw.split('?')[0]);
     if (method === 'GET' && path === '/api/session') return json(res,sessionBody(req));
     if (method === 'POST' && ['/api/session/login','/api/session/bootstrap'].includes(path)) {

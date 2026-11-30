@@ -4,16 +4,21 @@ import type { EndpointConfig } from '../contract/config.ts';
 import type { MessageEvent, MessageInfo, OneBotEvent } from '../contract/onebot.ts';
 import { buildSender, classifyConversation, convertInboundMessageSegments, formatMessageContent, isGroupThreadId, isMentioningSelf, isSystemPromptMessage, isSkippedSystemMessage } from '../message/index.ts';
 
-interface PreparedText extends PreparedInbound { quotedMessage?: NativeMessage }
+import type { MediaService } from '../media/service.ts';
+import type { MessageSegment } from '../contract/onebot.ts';
+
+interface PreparedText extends PreparedInbound { quotedMessage?: NativeMessage; mediaSegments?: MessageSegment[] }
 
 export class TextEventConverter implements EventConverter {
   readonly native: NativePort; readonly store: StorePort; readonly binding: StoreBinding;
-  constructor(native: NativePort, store: StorePort, binding: StoreBinding) { this.native = native; this.store = store; this.binding = binding; }
+  readonly media?: MediaService;
+  constructor(native: NativePort, store: StorePort, binding: StoreBinding, media?: MediaService) { this.media = media; this.native = native; this.store = store; this.binding = binding; }
   async prepare(event: KnownNativeEvent): Promise<PreparedText> {
     if (event.kind !== 'message.committed' && event.kind !== 'message.updated') return { event };
     return this.prepareMessage(await this.native.message(event.data.messageId), event);
   }
   async prepareMessage(message: NativeMessage, event: KnownNativeEvent): Promise<PreparedText> {
+    const mediaSegments = await this.media?.inbound(message);
     const sender = message.senderId ?? message.threadId;
     let quotedMessage: NativeMessage | undefined;
     if (message.quote?.serverId) {
@@ -26,14 +31,19 @@ export class TextEventConverter implements EventConverter {
       } while (!quotedMessage && cursor);
     }
     const contact = await this.native.contact(sender).catch(() => undefined);
-    if (!isGroupThreadId(message.threadId)) return { event, message, contact, quotedMessage };
+    if (!isGroupThreadId(message.threadId)) return { event, message, contact, quotedMessage, mediaSegments };
     const [group, lookup] = await Promise.all([
       this.native.group(message.threadId).catch(() => undefined),
       this.native.member(message.threadId, sender).catch(() => undefined),
     ]);
-    return { event, message, contact, quotedMessage, group, member: lookup?.member ?? undefined };
+    return { event, message, contact, quotedMessage, mediaSegments, group, member: lookup?.member ?? undefined };
   }
-  view(prepared: PreparedText, format: EndpointConfig['messageFormat']): MessageInfo {
+  view(prepared: PreparedText, format: EndpointConfig['messageFormat'], voiceFormat?: EndpointConfig['compat']['voiceFormat']): MessageInfo {
+    if (voiceFormat && voiceFormat !== 'inherit' && this.media && prepared.mediaSegments) prepared = { ...prepared, mediaSegments: prepared.mediaSegments.map(segment => {
+      if (segment.type !== 'record') return segment;
+      const url = this.media!.link({ ...this.media!.reference(segment.data.file), format: voiceFormat });
+      return { type: 'record' as const, data: { file: url, url } };
+    }) };
     const m = prepared.message!;
     const group = isGroupThreadId(m.threadId);
     const senderId = m.senderId ?? (m.direction === 'outgoing' ? this.binding.ownUsername : m.threadId);
@@ -41,7 +51,7 @@ export class TextEventConverter implements EventConverter {
     const { sender, roleKnown } = buildSender({ senderId, senderNum, isGroup: group, threadId: m.threadId, ...prepared });
     sender.wechat.role_known = roleKnown ?? false;
     const content = convertInboundMessageSegments(m, {
-      isGroup: group, resolveUserId: native => this.store.peer('user', native).num,
+      mediaSegments: prepared.mediaSegments, isGroup: group, resolveUserId: native => this.store.peer('user', native).num,
       resolveQuotedMessageId: () => prepared.quotedMessage ? this.store.message(this.binding.accountId, prepared.quotedMessage.id, { serverId: prepared.quotedMessage.serverId, threadId: m.threadId }).num : undefined,
     });
     return {
@@ -70,7 +80,7 @@ export class TextEventConverter implements EventConverter {
     if (isSkippedSystemMessage(m)) return [];
     const noticeType = category === 'T04' ? 'wechat_official_message' : category === 'T05' || isSystemPromptMessage(m) ? 'wechat_system' : undefined;
     if (category === 'T04' && !p.officialAccountAsNotice || category === 'T05' && !p.systemAsNotice) return [];
-    const view = this.view(prepared, endpoint.messageFormat);
+    const view = this.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat);
     if (noticeType) return [{ ...view, self_id: this.store.peer('user', this.binding.ownUsername).num, user_id: view.sender.user_id, post_type: 'notice', notice_type: noticeType }];
     const base = { ...view, self_id: this.store.peer('user', this.binding.ownUsername).num, user_id: view.sender.user_id, post_type: outgoing ? 'message_sent' as const : 'message' as const, font: 0 };
     const result: MessageEvent = group ? { ...base, message_type: 'group', sub_type: 'normal', group_id: view.group_id!, anonymous: null } : { ...base, message_type: 'private', sub_type: prepared.contact?.relation === 'friend' ? 'friend' : 'other' };
