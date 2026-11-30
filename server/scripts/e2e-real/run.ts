@@ -12,7 +12,7 @@ import type { Obj, Scope } from './core.ts';
 import { fixtures } from './fixtures.ts';
 
 interface Side { url: string; token: string; group: number; peer: number; canMentionAll: boolean }
-interface Config { A: Side; B: Side; delayMs: number; timeoutMs: number; manual: boolean }
+interface Config { A: Side; B: Side; delayMs: number; timeoutMs: number; manual: boolean; only?: string[] }
 interface Result { case: string; status: 'pass' | 'fail' | 'manual'; latencyMs?: number; detail?: string }
 const types = ['text', 'at', 'at-all', 'reply', 'image', 'sticker', 'record', 'video', 'file', 'share', 'location', 'wechat_forward', 'sticker-pack'];
 export function config(value: unknown): Config {
@@ -106,6 +106,7 @@ async function run(c: Config, output: string): Promise<boolean> {
       const action = scopeName === 'group' ? 'send_group_msg' : 'send_private_msg';
       for (const type of types) {
         const name = `${prefix} ${type}`;
+        if (c.only && !c.only.includes(type)) continue;
         if ((type === 'at' || type === 'at-all') && scopeName === 'private') { manual(name, 'not applicable: mentions are group-only'); continue; }
         if (type === 'at-all' && !c[from].canMentionAll) { manual(name, 'requires operator-confirmed canMentionAll=true for this account'); continue; }
         if (type === 'video' && !fixture.media.video) { manual(name, 'ffmpeg unavailable: install ffmpeg and rerun'); continue; }
@@ -189,6 +190,7 @@ async function run(c: Config, output: string): Promise<boolean> {
           }
         });
       }
+      if (c.only) continue; // --only runs just the selected message types
       await step(`${prefix} history`, async () => {
         assert(anchor, 'text anchor unavailable');
         const anchorId = anchor.received;
@@ -214,7 +216,7 @@ async function run(c: Config, output: string): Promise<boolean> {
   } catch { results.push({ case: 'preflight/run', status: 'fail', detail: 'connection, account or destination verification failed; no further sends attempted' }); }
   finally {
     clients.A.close(); clients.B.close(); readline?.close();
-    for (const name of plan()) if (!results.some(r => r.case === name)) manual(name, 'not attempted because preflight/run stopped');
+    for (const name of plan()) if ((!c.only || c.only.some(t => name.endsWith(' ' + t))) && !results.some(r => r.case === name)) manual(name, 'not attempted because preflight/run stopped');
     await mkdir(output, { recursive: true, mode: 0o700 });
     await writeFile(join(output, 'report.json'), JSON.stringify({ generatedAt: new Date().toISOString(), results }, null, 2), { mode: 0o600 });
     const cell = (v: string) => v.replaceAll('|', '\\|').replaceAll('\n', ' ');
@@ -227,6 +229,7 @@ async function main(): Promise<void> {
   const option = (name: string) => { const n = args.indexOf(name); if (n < 0) return undefined; assert(args[n + 1] && !args[n + 1].startsWith('--'), `${name} requires value`); return args[n + 1]; };
   const path = option('--config');
   const c = config(JSON.parse(path ? await readFile(path, 'utf8') : process.env.SOLWIND_E2E_CONFIG ?? '{}'));
+  const only = option('--only'); if (only) c.only = only.split(',').map(t => t.trim()).filter(Boolean);
   if (args.includes('--dry-run')) {
     console.log('DRY RUN: no connections, downloads, fixture writes or sends');
     console.log('Preflight: login, friend/group lists, resolve_id, capabilities, group members/info');

@@ -8,6 +8,8 @@ Node 24.22.x，在 `server/` 执行：
 npm ci
 node scripts/e2e-real/run.ts --config /tmp/e2e.local.json --dry-run
 node scripts/e2e-real/run.ts --config /tmp/e2e.local.json --output /tmp/solwind-e2e-result
+# 只跑指定类型（如人工项）：
+node scripts/e2e-real/run.ts --config /tmp/e2e.manual.json --only location,wechat_forward,sticker,sticker-pack
 ```
 
 也可以通过 `SOLWIND_E2E_CONFIG` 传完整 JSON。配置路径任意；仓库忽略 `e2e.local*.json`，示例也不提交。自行在仓库外创建 `e2e.local.example.json`，内容如下（全部为合成占位值）：

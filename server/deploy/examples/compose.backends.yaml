@@ -1,0 +1,74 @@
+# 示例：将 SolWind 与 OneBot 后端放在同一 Docker 网络中协同运行
+#
+# 本文件为叠加（override）示例，后端镜像与启动命令均为占位符，请先替换为你的实际后端
+# 镜像、配置卷与命令，再从仓库根目录执行：
+#   docker compose -f server/compose.yaml -f server/deploy/examples/compose.backends.yaml up -d
+# （首次启动 managed 模式前，须先执行 `bash server/scripts/build-native.sh` 准备原生制品。）
+#
+# === 推荐接线方式：同网络下由 SolWind 提供正向 WS（wsServer）===
+# 原因：SolWind 校验客户端型端点（wsClient / httpPost）URL 时，非本机地址强制要求
+# `wss://` / `https://`；同 Docker 网络内使用 `wsServer` 可直接通过容器服务名 `solwind`
+# 互通，无需为内网容器单独签发 TLS，也无需把 OneBot 端口暴露到宿主机。
+#
+# 1. 在 SolWind 管理面板 →「OneBot 端点」新建端点：
+#    - 类型：wsServer
+#    - 监听地址：0.0.0.0（绑定 0.0.0.0 时必须填写访问令牌）
+#    - 监听端口：3001（多后端可依次使用 3001 / 3002 / 3003，避免与面板端口 5088 冲突）
+#    - 路径：/
+#    - 访问令牌：自行生成高强度随机值（例如 `openssl rand -hex 32`）
+#    - 群过滤：建议先设为 allowlist，仅填写测试群原生 ID（`...@chatroom`）
+#
+# 2. 在后端侧安装对应适配器（见 `adapters/README.md`），并配置同一访问令牌与地址：
+#    - MaiBot（仅支持 wsServer，见 `adapters/maibot/wechat_adapter/README.md`）：
+#        [client].url = "ws://solwind:3001/"
+#        [client].access_token = "<与 SolWind 端点一致的令牌>"
+#        [client].connection_id = "wechat-primary"
+#    - Hermes（forward 模式，见 `adapters/hermes/wechat_onebot/SETUP.md`）：
+#        platforms.wechat_onebot.mode: forward
+#        platforms.wechat_onebot.url: "ws://solwind:3001/"
+#        环境变量 WECHAT_ONEBOT_ACCESS_TOKEN=<与 SolWind 端点一致的令牌>
+#    - AstrBot（forward 模式，见 `adapters/astrbot/astrbot_plugin_wechat_onebot/ENABLE.md`）：
+#        type: wechat_onebot, mode: forward, url: "ws://solwind:3001/", token: "<同一令牌>"
+#
+# 3. 媒体代理地址（重要）：
+#    后端容器通过 SolWind 面板端口（默认 5088）拉取图片/语音/文件。
+#    请在 SolWind 管理面板 →「设置」将 `media.proxy.publicBaseUrl` 设为后端容器可达的地址，
+#    例如同网络内的 `http://solwind:5088/media/`（或公共反代域名 `https://solwind.example.com/media/`），
+#    保存后重启 solwind。
+#    注意：该地址也会作为面板允许的外部 Host/Origin；如浏览器仅从宿主机 `127.0.0.1:5088`
+#    访问，设置为 `http://solwind:5088/media/` 不会影响本机 `127.0.0.1` / `localhost` 访问。
+#
+# === 如需反向 WS（wsClient，Hermes / AstrBot 的 reverse 模式）===
+# SolWind 对非 loopback 的 `wsClient` 目标地址强制要求 `wss://`。
+# 如在独立容器中使用 reverse 模式，请为后端监听器配置 TLS（或经反代终结 TLS），
+# 再在 SolWind 新建 `wsClient` 端点，指向 `wss://<backend-host>:<port>/wechat/ws` 并填入同一令牌。
+
+services:
+  solwind:
+    networks:
+      - solwind-net
+    # 如需让宿主机或其他机器上的后端直连 wsServer，可取消注释并按需发布端口（不建议对公网裸露）：
+    # ports:
+    #   - "127.0.0.1:3001:3001"
+
+  # 占位后端服务：请替换为 MaiBot / Hermes / AstrBot 的真实镜像、挂载卷与启动命令。
+  onebot-backend:
+    image: REPLACE_WITH_YOUR_BACKEND_IMAGE
+    # command: ["REPLACE_WITH_YOUR_START_COMMAND"]
+    depends_on:
+      solwind:
+        condition: service_healthy
+    networks:
+      - solwind-net
+    environment:
+      # 示例占位，实际变量名或配置文件路径取决于所用框架与适配器：
+      ONEBOT_WS_URL: "ws://solwind:3001/"
+      # 请通过私有 .env 或 secrets 注入，勿提交明文令牌：
+      # WECHAT_ONEBOT_ACCESS_TOKEN: "${BACKEND_ONEBOT_TOKEN:?Set token}"
+    # volumes:
+    #   - ./path/to/backend-config:/app/config
+    restart: unless-stopped
+
+networks:
+  solwind-net:
+    driver: bridge
