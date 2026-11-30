@@ -1,7 +1,7 @@
-# Every push to dev: test, build, and publish a dev prerelease named
-# v<base>-dev.<N>. Pushes that land while a run is in progress cancel it, so a
-# burst of commits collapses into one build and one version for the newest HEAD.
-# Pull requests into dev or main only test and build.
+# Every push to dev: test, build, publish multi-arch dev container images to GHCR,
+# and publish a dev prerelease named v<base>-dev.<N>. Pushes that land while a run
+# is in progress cancel it, so a burst of commits collapses into one build and one
+# version for the newest HEAD. Pull requests into dev or main only test and build.
 name: ci
 
 on:
@@ -41,9 +41,23 @@ jobs:
       ref: ${{ needs.version.outputs.sha }}
       version: ${{ needs.version.outputs.version }}
 
-  prerelease:
+  container-publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
     needs: [version, build]
+    uses: ./.github/workflows/container-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+      version: ${{ needs.version.outputs.version }}
+      channel: dev
+      push: ${{ github.repository == 'VoidInTheShell/solwind' }}
+      keep: 20
+
+  prerelease:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
+    needs: [version, build, container-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -51,6 +65,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
       SHA: ${{ needs.version.outputs.sha }}
+      MANAGED_DIGEST: ${{ needs.container-publish.outputs.managed_digest }}
+      HEADLESS_DIGEST: ${{ needs.container-publish.outputs.headless_digest }}
       KEEP: '20'
     steps:
       - uses: actions/checkout@v7
@@ -66,11 +82,26 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already published"; exit 0
           fi
+          sed "s/^SCRIPT_RELEASE_VERSION=\"\"$/SCRIPT_RELEASE_VERSION=\"${VERSION}\"/" deploy/install.sh > install.sh
+          grep -q "^SCRIPT_RELEASE_VERSION=\"${VERSION}\"$" install.sh
+          chmod +x install.sh
+          cp deploy/compose.yaml compose.yaml
+          sha256sum \
+            install.sh \
+            compose.yaml \
+            "solwind-${VERSION}.tar.gz" \
+            "solwind-${VERSION}.tar.gz.sha256" > SHA256SUMS
           prev=$(gh release list --limit 50 --json tagName,isPrerelease \
             --jq '[.[] | select(.isPrerelease)][0].tagName // empty')
           {
             echo "Dev build of \`${SHA:0:7}\` on dev. Promote it with the **release** workflow."
             echo
+            if [ -n "${MANAGED_DIGEST}" ] || [ -n "${HEADLESS_DIGEST}" ]; then
+              echo "## Container images (GHCR)"
+              echo "- Managed: \`ghcr.io/voidintheshell/solwind:${VERSION}\` (\`dev\`) — \`ghcr.io/voidintheshell/solwind@${MANAGED_DIGEST}\`"
+              echo "- Headless: \`ghcr.io/voidintheshell/solwind:${VERSION}-headless\` (\`dev-headless\`) — \`ghcr.io/voidintheshell/solwind@${HEADLESS_DIGEST}\`"
+              echo
+            fi
             echo "## Commits"
             if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" >/dev/null; then
               git log --no-merges --format='- %s (%h)' "$prev..$SHA"
@@ -80,7 +111,8 @@ jobs:
           } > notes.md
           gh release create "$tag" --prerelease --target "$SHA" \
             --title "$tag" --notes-file notes.md \
-            "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256"
+            "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256" \
+            install.sh compose.yaml SHA256SUMS
       - name: Prune old dev prereleases
         run: |
           gh release list --limit 200 --json tagName,isPrerelease,createdAt \

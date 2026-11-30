@@ -1,0 +1,45 @@
+# SolWind Compose override example.
+#
+# Copy to `compose.override.yaml` in your SolWind directory and edit as needed.
+# Docker Compose merges `compose.override.yaml` automatically with `compose.yaml`.
+#
+# === Same-host backend containers (recommended, NO ports needed here) ===
+# `compose.yaml` creates a shared Docker network named `solwind`.
+# Backend containers (MaiBot / Hermes / AstrBot) on the same host can join it
+# directly in their own compose file:
+#
+#   services:
+#     your-backend:
+#       networks:
+#         - default
+#         - solwind
+#   networks:
+#     solwind:
+#       external: true
+#
+# Then connect to `ws://solwind:<endpoint-port>` and set
+# `media.proxy.publicBaseUrl` in the SolWind panel to `http://solwind:5088/media/`.
+#
+# === Remote or host-networked backends ===
+# Uncomment `ports:` below to publish OneBot wsServer / httpServer endpoint ports
+# created in the SolWind panel. Always set a strong random access token on every
+# endpoint and restrict access with a firewall, VPN, or TLS reverse proxy.
+
+services:
+  solwind:
+    # ports:
+    #   # Host-local backend only (loopback):
+    #   - "127.0.0.1:3001:3001"
+    #   # LAN / remote backend (ensure strong access token + firewall/TLS):
+    #   - "0.0.0.0:3001:3001"
+
+    # === Headless mode (external agent-wechat daemon) ===
+    # Uncomment `secrets:` here and the top-level `secrets:` block below when
+    # running the `-headless` image tag. Set UPSTREAM_TOKEN_PATH in `.env` to a
+    # private file (mode 0600, readable by container UID 1000).
+    # secrets:
+    #   - upstream-token
+
+# secrets:
+#   upstream-token:
+#     file: ${UPSTREAM_TOKEN_PATH:-./upstream-token}

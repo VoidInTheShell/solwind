@@ -21,17 +21,20 @@
 
 ## 自动构建（`.github/workflows/ci.yml`）
 
-- 每次推送 `dev` 都会：跑 `server/` 的 `npm run check` 与 `npm test`，跑 `web/` 的 `tsc --noEmit` 与 `vite build`，打成 `solwind-<版本>.tar.gz`，发布为 GitHub 预发布 `v<版本>`。
+- 每次推送 `dev` 都会：
+  1. 跑 `server/` 的 `npm run typecheck`、`npm run check` 与 `npm test`，跑 `web/` 的 `tsc --noEmit` 与 `vite build`，跑单架构容器 `test` 冒烟，打成 `solwind-<版本>.tar.gz`。
+  2. 测试全部通过后，调用 `.github/workflows/container-publish.yml` 在原生 `ubuntu-24.04`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）runner 上分别通过 `test` 和 `bundled-test`（`--network none`）冒烟，按 digest 推送并合并多架构清单到 `ghcr.io/voidintheshell/solwind`：
+     - managed：`dev`、`<版本>`（即 `<基线>-dev.<N>`）
+     - headless：`dev-headless`、`<版本>-headless`
+  3. 发布 GitHub 预发布 `v<版本>`，附带 `solwind-<版本>.tar.gz`、`.sha256`、`install.sh`（已写入当前版本号）、`compose.yaml` 与 `SHA256SUMS`。
 - 一次推送多个提交只出一个版本；上一轮还在跑时又推送，会取消旧的那轮，只为最新 HEAD 出版本。
 - 只改 `*.md` 或 `docs/` 的推送不触发构建。
-- 指向 `dev` 或 `main` 的 PR 只测试和构建，不发布。
-- 预发布只保留最近 20 个，更早的连同 tag 自动删除。
+- 指向 `dev` 或 `main` 的 PR 只测试和构建，不发布预发布或镜像。
+- 清理策略：预发布与 GHCR 上仅带 `*-dev.*` 标签的镜像版本均保留最近 **20** 个（managed 与 headless 各自计 20 个），更早的自动删除；清理逻辑永远不触碰正式版标签、`latest`、当前 `dev` 或无标签子清单。
 
-## 发正式版
+## 发正式版（`.github/workflows/release.yml`）
 
 发布前将 `VERSION`、Hermes `plugin.yaml`、AstrBot `metadata.yaml`、MaiBot `_manifest.json` 和 `pyproject.toml` 的插件版本同步到目标正式版，并运行 `python3 adapters/check-versions.py vX.Y.Z`。`release.yml` 会拒绝 tag 与上述版本不一致的发布；覆盖版本参数时也必须先提交这些元数据，再选择包含它们的预发布构建。
-
-Release notes 自动列出 `git rev-parse vX.Y.Z^{commit}` 的 40 位提交 SHA，以及 Hermes 固定 SHA 安装与 `install --force` 升级命令；不要把 annotated tag 对象 SHA 当作发布提交。Hermes 子目录安装不使用 `plugins update`、tree URL 或 `@tag`，配置与工具集作用域见 [后端插件指南](../adapters/README.md)。
 
 在 `dev` 的某个预发布确认稳定后：
 
@@ -40,20 +43,41 @@ scripts/release.sh v0.1.0-dev.12        # 以该构建发 0.1.0
 scripts/release.sh latest 0.2.0         # 最新预发布，指定版本号
 ```
 
-脚本检查该预发布存在、`main` 能快进到它、版本号大于上一个正式版，确认后：快进 `main` → 打带注释的 tag `vX.Y.Z` → 推送。tag 推送触发 `.github/workflows/release.yml`，在该提交上重新测试、以正式版本号打包，发布标记为 latest 的 GitHub Release，附变更列表和 sha256。
+脚本检查该预发布存在、`main` 能快进到它、版本号大于上一个正式版，确认后：快进 `main` → 打带注释的 tag `vX.Y.Z` → 推送。tag 推送触发 `.github/workflows/release.yml`，在该提交上重新执行测试、适配器校验以及双架构容器冒烟与 GHCR 发布，随后发布标记为 `latest` 的 GitHub Release。
+
+- **GHCR 正式镜像标签**（`ghcr.io/voidintheshell/solwind`，`linux/amd64` + `linux/arm64`，含 SLSA provenance 与 SBOM 证明）：
+  - managed：`X.Y.Z`、`X.Y`、`latest`
+  - headless：`X.Y.Z-headless`、`X.Y-headless`、`latest-headless`
+  - OCI 标签：`org.opencontainers.image.licenses=MIT`，`org.opencontainers.image.description` 注明随镜像附带独立进程 GPLv3 FFmpeg（源码与许可在 `/opt/ffmpeg/share/doc`）及 managed 标签内附 MIT `agent-wechat` `wx`（声明在 `/usr/share/doc/agent-wechat-native`）。
+- **Release 资产**：
+  - `solwind-X.Y.Z.tar.gz`、`solwind-X.Y.Z.tar.gz.sha256`
+  - `solwind-adapter-astrbot-X.Y.Z.zip`、`solwind-adapter-maibot-X.Y.Z.zip`
+  - `install.sh`（已写入当前版本号 `SCRIPT_RELEASE_VERSION`）、`compose.yaml`
+  - `SHA256SUMS`（覆盖上述全部资产）
+- **Release notes**：自动列出 `git rev-parse vX.Y.Z^{commit}` 的 40 位提交 SHA、一键部署命令、managed/headless 镜像引用与多架构清单 digest、Hermes 固定 SHA 安装与 `install --force` 升级命令以及变更列表。不要把 annotated tag 对象 SHA 当作发布提交；Hermes 子目录安装见 [后端插件指南](../adapters/README.md)。
 
 为什么在本地推 `main`：Actions 自带的 token 不能移动包含工作流文件改动的分支，用本机 `gh`/`git` 凭据就没有这个限制，也不需要在仓库里存 PAT。
 
-## 包内容
+## GHCR 包可见性（首次推送一次性操作）
+
+GitHub Container Registry 对个人账户下新创建的容器包**默认设为 private**，即使源仓库是 public 也是如此；未改为 public 前，外部用户拉取镜像会收到 `unauthorized` / `denied`。
+
+- 仓库首次推送 `ghcr.io/voidintheshell/solwind` 后，仓库所有者需完成一次手动设置：
+  1. 打开 `https://github.com/users/VoidInTheShell/packages/container/solwind/settings`
+  2. 进入 **Danger Zone** → **Change visibility** → 选择 **Public** 并确认。
+  3. 确认 **Manage Actions access** 已关联本仓库（首次由 `GITHUB_TOKEN` 推送且带 `org.opencontainers.image.source` 标签会自动关联）。
+- CI 不会通过非官方 API 修改可见性；每次推送后若检测到包可见性不是 `public`，会在工作流 Job Summary 中打印警告提醒。
+
+## 源码包内容
 
 ```
 solwind-<版本>/
   VERSION   COMMIT
-  server/   src/ scripts/ package.json package-lock.json LICENSE
+  server/   src/ scripts/ package.json package-lock.json tsconfig.json LICENSE
   web/dist/
+  web/src/lib/config-schema.ts
+  docs/contract/check-config-parity.mjs
 ```
-
-Docker 镜像（GHCR）由 P4-1 加入同一流水线；`server/` 改成 TS 后（P0-1）由该任务同步更新 `build.yml` 的打包步骤。
 
 ## 合并规则
 

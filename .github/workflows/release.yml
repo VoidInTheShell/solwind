@@ -1,7 +1,7 @@
 # Stable release: triggered by pushing a stable tag vX.Y.Z, which
 # scripts/release.sh does after fast-forwarding main to the chosen dev build.
 # Rebuilds and retests that exact commit with the stable version stamped,
-# then publishes a GitHub Release marked latest.
+# publishes multi-arch container images to GHCR, and creates a GitHub Release marked latest.
 name: release
 
 on:
@@ -45,17 +45,23 @@ jobs:
       ref: ${{ needs.verify.outputs.sha }}
       version: ${{ needs.verify.outputs.version }}
 
-  native-container:
-    needs: verify
-    uses: ./.github/workflows/container-native.yml
-    with:
-      ref: ${{ needs.verify.outputs.sha }}
-
   adapters:
     uses: ./.github/workflows/adapters.yml
 
+  container-publish:
+    needs: [verify, build, adapters]
+    uses: ./.github/workflows/container-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+      version: ${{ needs.verify.outputs.version }}
+      channel: release
+      push: ${{ github.repository == 'VoidInTheShell/solwind' }}
+
   publish:
-    needs: [verify, build, native-container, adapters]
+    needs: [verify, build, adapters, container-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -63,6 +69,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.verify.outputs.version }}
       SHA: ${{ needs.verify.outputs.sha }}
+      MANAGED_DIGEST: ${{ needs.container-publish.outputs.managed_digest }}
+      HEADLESS_DIGEST: ${{ needs.container-publish.outputs.headless_digest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -74,10 +82,44 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${VERSION}"
+          minor="${VERSION%.*}"
           prev=$(git tag --list 'v*' --merged "$SHA" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
             | grep -vx "$tag" | sort -V | tail -1 || true)
+          sed "s/^SCRIPT_RELEASE_VERSION=\"\"$/SCRIPT_RELEASE_VERSION=\"${VERSION}\"/" deploy/install.sh > install.sh
+          grep -q "^SCRIPT_RELEASE_VERSION=\"${VERSION}\"$" install.sh
+          chmod +x install.sh
+          cp deploy/compose.yaml compose.yaml
+          python adapters/package.py "$VERSION"
+          sha256sum \
+            install.sh \
+            compose.yaml \
+            "solwind-${VERSION}.tar.gz" \
+            "solwind-${VERSION}.tar.gz.sha256" \
+            "solwind-adapter-astrbot-${VERSION}.zip" \
+            "solwind-adapter-maibot-${VERSION}.zip" > SHA256SUMS
           {
             echo "Commit SHA: $SHA"
+            echo
+            echo '## One-click deploy'
+            echo '```sh'
+            echo "curl -fsSL https://github.com/VoidInTheShell/solwind/releases/download/${tag}/install.sh | bash"
+            echo '```'
+            echo 'Or always install/upgrade to the latest stable release:'
+            echo '```sh'
+            echo 'curl -fsSL https://github.com/VoidInTheShell/solwind/releases/latest/download/install.sh | bash'
+            echo '```'
+            echo
+            echo '## Container images (GHCR)'
+            echo 'Platforms: `linux/amd64`, `linux/arm64`.'
+            echo
+            echo "- **Managed** (\`${VERSION}\`, \`${minor}\`, \`latest\`): \`ghcr.io/voidintheshell/solwind:${VERSION}\`"
+            if [ -n "${MANAGED_DIGEST}" ]; then
+              echo "  - Digest: \`ghcr.io/voidintheshell/solwind@${MANAGED_DIGEST}\`"
+            fi
+            echo "- **Headless** (\`${VERSION}-headless\`, \`${minor}-headless\`, \`latest-headless\`): \`ghcr.io/voidintheshell/solwind:${VERSION}-headless\`"
+            if [ -n "${HEADLESS_DIGEST}" ]; then
+              echo "  - Digest: \`ghcr.io/voidintheshell/solwind@${HEADLESS_DIGEST}\`"
+            fi
             echo
             echo '## Hermes install / upgrade'
             echo '```sh'
@@ -96,8 +138,8 @@ jobs:
               git log --no-merges --format='- %s (%h)' "$SHA"
             fi
           } > notes.md
-          python adapters/package.py "$VERSION"
           gh release create "$tag" --verify-tag --latest \
             --title "SolWind ${VERSION}" --notes-file notes.md \
             "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256" \
-            "solwind-adapter-astrbot-${VERSION}.zip" "solwind-adapter-maibot-${VERSION}.zip"
+            "solwind-adapter-astrbot-${VERSION}.zip" "solwind-adapter-maibot-${VERSION}.zip" \
+            install.sh compose.yaml SHA256SUMS

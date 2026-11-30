@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](server/LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A524.22.1-339933?logo=nodedotjs&logoColor=white)](server/package.json)
-[![Docker Compose](https://img.shields.io/badge/Docker_Compose-supported-2496ED?logo=docker&logoColor=white)](server/compose.yaml)
+[![Docker Compose](https://img.shields.io/badge/Docker_Compose-supported-2496ED?logo=docker&logoColor=white)](deploy/compose.yaml)
 [![OneBot](https://img.shields.io/badge/OneBot-v11-555555)](docs/contract/README.md)
 
 [快速开始](#快速开始) · [架构一览](#架构一览) · [接入后端](#接入后端) · [配置](#配置) · [常见问题](#常见问题) · [开发指南](#开发指南)
@@ -33,7 +33,7 @@
 两种模式按部署需要二选一：
 
 - **managed（默认）**：单容器内置并监管 `agent-wechat` 的 `wx` 进程，自动签发内部令牌，在面板直接扫码登录微信。
-- **headless**：镜像不包含 `wx`，连接你已部署好的外部 `agent-wechat` daemon，适合已有 daemon 的环境。
+- **headless**：镜像不包含 `wx`（标签带 `-headless` 后缀），连接你已部署好的外部 `agent-wechat` daemon，适合已有 daemon 的环境。
 
 > [!IMPORTANT]
 > 明确边界：单进程绑定单个微信账号（不支持同进程多账号）；仅实现 OneBot v11（不做 v12）；不提供通话、表情包发送、合并转发发送和机器人回复逻辑。
@@ -48,7 +48,7 @@
 | 四种 OneBot v11 传输与独立队列 | 已实现 | `wsServer`、`wsClient`、`httpServer`、`httpPost`；每端点独立 SQLite outbox |
 | Web 管理面板与调试台 | 已实现 | 总览、扫码引导、消息与发送记录、端点与过滤策略、运行日志、调试工具 |
 | MaiBot / Hermes / AstrBot 适配器 | 已实现 | 仓库内维护独立插件与共用 Python 客户端，按原生 `wxid` 隔离平台 |
-| 容器镜像与假上游自动化测试 | 已验证 | GitHub Actions Linux `amd64` 覆盖单测、FFmpeg 编码器及 `--network none` 打包冒烟 |
+| 预构建容器镜像（GHCR）与一键部署 | 已验证 | Linux `amd64` 经 CI 冒烟与实机部署验证；`arm64` 仅在 CI 原生 runner 构建与冒烟测试 |
 | 通话、OneBot v12、多账号同进程 | 不支持 | 超出网关边界，调用微信无对应能力的 OneBot action 返回 `1404` |
 
 ## 架构一览
@@ -86,59 +86,73 @@ flowchart LR
 | --- | --- | --- | --- |
 | 网关运行时 | 上游客户端、入站管线、动作分发、策略限速、媒体代理、面板 API | Node.js 24 ESM + TypeScript + 内置 SQLite + `ws` | `server/src/` |
 | 管理面板 | 首次初始化引导、微信登录、端点管理、消息/发送/日志/调试界面 | React 19 + Vite 7 + Tailwind 4 + shadcn/ui | `web/src/` |
-| Python 客户端 | 正反 WS 连接、平台校验、稳定幂等键、`1504` 状态轮询与媒体辅助 | Python ≥ 3.11 + `websockets` + `httpx` | `clients/python/` |
-| 后端适配器 | 将 SolWind 接入 MaiBot、Hermes、AstrBot，保留原生微信 ID | Python 插件 | `adapters/` |
+| 部署脚本与模板 | 一键安装/升级脚本、预构建镜像 Compose 与覆盖示例 | Bash + Docker Compose v2 | `deploy/` |
+| Python 客户端与适配器 | 正反 WS 客户端及 MaiBot、Hermes、AstrBot 专用插件 | Python ≥ 3.11 + `websockets` + `httpx` | `clients/python/`、`adapters/` |
 
 ## 快速开始
 
-以下为推荐的 **managed 单容器** 部署流程，所有命令均在仓库根目录执行。如需连接外部已有 daemon（headless 模式），见 [部署指南](docs/deploy.md)。
+推荐直接使用 GHCR 预构建镜像（`ghcr.io/voidintheshell/solwind`）部署，无需在本机克隆仓库或编译 FFmpeg。平台支持：`linux/amd64` 已通过 CI 冒烟与实机部署验证；`linux/arm64` 仅在 CI 原生 runner 上完成构建与 `--network none` 冒烟测试。
 
-### 前置条件
+前置条件：Linux（`amd64` / `arm64`）、Docker Engine 与 Docker Compose v2（`>= 2.17`）。
 
-- Docker Engine、Docker Buildx、Docker Compose 2.17+（需要支持 `additional_contexts`）。
-- CI 验证平台为 Linux `amd64`；`Dockerfile.native` 也提供了 `arm64` 预编译包校验，其他架构尚未验收。
+### 1. 一键部署（推荐）
 
-### 1. 获取代码并准备原生制品
-
-克隆仓库并导出官方 `agent-wechat v3.2.1` 预编译 `wx` 与许可声明到 `.native-artifact/`（按 `Dockerfile.native` 中固定的 sha256 校验）：
+执行安装脚本（默认安装 `managed` 单容器，面板仅绑定 `127.0.0.1:5088`）：
 
 ```bash
-git clone https://github.com/VoidInTheShell/solwind.git
-cd solwind
-bash server/scripts/build-native.sh
+curl -fsSL https://github.com/VoidInTheShell/solwind/releases/latest/download/install.sh | bash
 ```
 
-### 2. 可选环境配置
-
-如只需在本机默认端口 `5088` 启动，可直接跳过本步；如需调整监听端口或发布地址，复制示例文件后修改：
+传参自定义目录、版本、端口或模式（在 `bash -s --` 后追加选项）：
 
 ```bash
-cp server/.env.example server/.env
+curl -fsSL https://github.com/VoidInTheShell/solwind/releases/latest/download/install.sh | bash -s -- --port 5090
 ```
 
-### 3. 构建并启动容器
+脚本会依次完成：检查系统架构与 Docker / Compose v2（缺少时仅提示官方安装文档并退出，显式加 `--install-docker` 才运行 `get.docker.com`）→ 下载所选版本的 `compose.yaml` 并按 `SHA256SUMS` 校验 → 以 `0600` 权限生成 `.env`（不会覆盖已有 `.env` 或数据卷，重复运行即升级）→ 创建名为 `solwind` 的共享 Docker 网络 → 拉取镜像、启动容器并等待健康检查通过，最后输出面板地址与首次初始化令牌。
 
-```bash
-docker compose -f server/compose.yaml up -d --build
-docker compose -f server/compose.yaml ps
-```
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--dir <路径>` | root 为 `/opt/solwind`，否则 `~/solwind` | 部署目录，存放 `compose.yaml` 与 `.env` |
+| `--version <版本>` | 脚本所属版本或 `latest` | 指定正式版（如 `0.1.0`）、`latest` 或 `dev` |
+| `--port <端口>` | `5088` | 管理面板与媒体代理共用端口 |
+| `--headless` | 关闭（默认 `managed`） | 使用 `-headless` 镜像并交互收集外部 daemon 地址与令牌 |
+| `--public` | 关闭（默认 `127.0.0.1`） | 绑定到 `0.0.0.0` 并自动检测本机 IPv4 写入 `media.proxy.publicBaseUrl`（明文 HTTP，公网暴露前须加 TLS 反向代理） |
+| `--public-url <URL>` | 配合 `--public` 时自动检测 | 首次启动前写入 `media.proxy.publicBaseUrl`；位于 TLS 反向代理之后时须填 `https://` 地址（如 `https://solwind.example.com`），可单独使用而保持 `127.0.0.1` 绑定 |
+| `--install-docker` | 关闭 | 缺少 Docker 时自动运行官方 `get.docker.com` 安装脚本 |
+| `--uninstall` | — | 停止并移除容器，保留数据卷 `solwind-data` 与 `.env` |
+| `--purge` | — | 停止容器并永久删除数据卷与配置（需确认或加 `--yes`） |
+| `--yes` / `-y` | 关闭 | 非交互模式，跳过确认提示 |
 
-### 4. 获取初始化令牌并完成首次引导
+### 2. 完成首次引导
 
-读取首次启动自动生成的初始化令牌（仅写入私有文件，不输出到日志）：
-
-```bash
-docker compose -f server/compose.yaml exec solwind cat /data/panel/manager/bootstrap-token
-```
+脚本启动成功时会打印一次性初始化令牌（仅写入容器内私有文件 `/data/panel/manager/bootstrap-token`，不写入日志）。
 
 > [!WARNING]
-> 该初始化令牌在设置完管理密码后会自动删除；请勿将同一数据目录同时挂载给多个 SolWind 实例。
+> 初始化令牌在设置完管理密码后会自动删除；默认仅监听 `127.0.0.1`，远程主机请使用 SSH 端口转发（`ssh -N -L 5088:127.0.0.1:5088 <user>@<server>`），不要将明文 HTTP 面板直接暴露到公网，也不要将同一数据目录同时挂载给多个实例。
 
 在浏览器打开 `http://127.0.0.1:5088`，按页面三步引导完成初始化：
 
-1. **设置管理密码**：填入上一步获取的初始化令牌，并设置至少 12 位字符的管理密码。
-2. **扫码登录微信**：使用手机微信扫描页面二维码并在手机上确认登录；首次登录需等待联系人和群同步完成。
+1. **设置管理密码**：填入初始化令牌，设置至少 12 位字符的管理密码。
+2. **扫码登录微信**：使用手机微信扫描页面二维码并在手机上确认；首次登录需等待联系人和群同步完成。
 3. **进入管理面板**：总览页显示微信账号「在线」且出现昵称与 `self_id`，即表示网关就绪。
+
+### 3. 用 Compose 手动部署（预构建镜像）
+
+如果不使用一键脚本，可从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `compose.yaml` 与 `SHA256SUMS`（或使用仓库内的 [deploy/compose.yaml](deploy/compose.yaml)），校验后写入 `.env` 启动：
+
+```bash
+mkdir -p ~/solwind && cd ~/solwind
+curl -fsSLO https://github.com/VoidInTheShell/solwind/releases/latest/download/compose.yaml
+curl -fsSLO https://github.com/VoidInTheShell/solwind/releases/latest/download/SHA256SUMS
+grep ' compose\.yaml$' SHA256SUMS | sha256sum -c -
+printf 'SOLWIND_VERSION=latest\nPANEL_PUBLISH_ADDR=127.0.0.1\nPANEL_PORT=5088\n' > .env
+chmod 600 .env
+docker compose pull && docker compose up -d
+docker compose exec solwind cat /data/panel/manager/bootstrap-token
+```
+
+headless 模式、反向代理与从源码构建见 [部署指南](docs/deploy.md) 与下方 [从源码构建](#从源码构建)。
 
 下一步：[接入后端](#接入后端) · [配置](#配置)
 
@@ -155,18 +169,15 @@ docker compose -f server/compose.yaml exec solwind cat /data/panel/manager/boots
 | `httpServer` | SolWind 监听 HTTP API | 仅提供 HTTP 动作调用（可按需勾选同时启用 WebSocket） |
 | `httpPost` | SolWind 向后端 POST 上报 | Webhook 上报，支持 HMAC `X-Signature`；非本机目标地址强制要求 `https://` |
 
-创建端点时建议同时完成三项基础配置：
+创建端点时建议同时完成基础配置：用 `openssl rand -hex 32` 生成独立访问令牌；先将 `endpoints[].policy.inbound.groupMode` 设为 `allowlist` 仅放行测试群（`example@chatroom`）；开启私聊时配置 `privateAllowlist`（空名单表示允许所有私聊，不是拒绝所有）；撤回、群管理与好友申请默认关闭，按需开启。
 
-- **访问令牌**：用 `openssl rand -hex 32` 等方式生成独立随机令牌，填在端点与后端两端。
-- **群过滤**：先将 `endpoints[].policy.inbound.groupMode` 设为 `allowlist`，在白名单中填写测试群的原生 ID（形如 `example@chatroom`，可在面板「会话与 ID」复制）。
-- **私聊过滤**：开启 `endpoints[].policy.inbound.privateEnabled`，在 `endpoints[].policy.inbound.privateAllowlist` 填入允许的原生用户 ID（如 `wxid_fixture_operator`）；空名单表示允许所有私聊，不是拒绝所有。
-- **权限策略**：发送类动作默认开启；撤回、群管理与好友申请默认关闭，按需单独启用。
+### 2. 加入 `solwind` 网络并安装适配器
 
-### 2. 安装并配置后端适配器
+`compose.yaml` 默认创建名为 `solwind` 的共享 Docker 网络。同机运行的后端容器只需在自己的 Compose 文件中以 `external: true` 加入 `solwind` 网络，即可直接通过 `ws://solwind:<端口>` 连接 `wsServer` 端点，并通过 `http://solwind:5088/media/` 拉取媒体，无需把 OneBot 端口暴露到宿主机。跨主机或宿主机直连的后端，可参考 [deploy/compose.override.example.yaml](deploy/compose.override.example.yaml) 在 `compose.override.yaml` 中发布端点端口。
 
-本仓库的专用适配器都内置客户端，按原生 `wxid` / `@chatroom` 保存会话与权限。下面统一使用刚创建的 `wsServer` 端点 `ws://solwind:3001` 作示例，替换为面板显示的实际端口、路径和同一令牌；后端容器必须能访问该地址（例如放入同一个 Docker 网络），容器里的 `127.0.0.1` 只指向自身。
+本仓库的专用适配器都内置客户端，按原生 `wxid` / `@chatroom` 保存会话与权限。以下以 `ws://solwind:3001` 为例（替换为面板实际端口与令牌）：
 
-**MaiBot**：从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-maibot-<ver>.zip`，解压内容到部署实际挂载的 `plugins/wechat_adapter/`（也可复制仓库同名目录，保留 `_vendor/`），在其中写入 `config.toml`：
+**MaiBot**：从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-maibot-<ver>.zip`，解压到部署实际挂载的 `plugins/wechat_adapter/`（保留 `_vendor/`），写入 `config.toml` 并重启：
 
 ```toml
 [plugin]
@@ -178,9 +189,9 @@ access_token = "REPLACE_WITH_ENDPOINT_TOKEN"
 connection_id = "wechat-primary"
 ```
 
-MaiBot 自动安装 manifest 声明的普通依赖，无需另装客户端或设置 Python 路径；`adapter_policy.toml` 默认无需增加条目。配置后重启 MaiBot，保持 `connection_id` 稳定。详见 [MaiBot 说明](adapters/maibot/wechat_adapter/README.md)。
+详见 [MaiBot 说明](adapters/maibot/wechat_adapter/README.md)。
 
-**Hermes（>=0.22.5）**：从 Release notes 取 **40 位提交 SHA** 替换占位符，执行：
+**Hermes（>=0.22.5）**：从 Release notes 取 **40 位提交 SHA** 替换占位符，执行安装或升级：
 
 ```sh
 hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --ref <commit-sha> --yes-deps --enable
@@ -201,57 +212,48 @@ platforms:
       allowed_groups: ["fixture@chatroom"]
 ```
 
-在同一 profile 的 `.env` 写入：
+在同一 profile 的 `.env` 写入 `WECHAT_ONEBOT_ACCESS_TOKEN=REPLACE_WITH_ENDPOINT_TOKEN` 与 `WECHAT_ONEBOT_ALLOWED_USERS=wxid_fixture_operator`，然后执行 `hermes gateway restart`。不要再单独执行 `hermes plugins enable`，子目录升级也不用 `hermes plugins update`；详见 [SETUP](adapters/hermes/wechat_onebot/SETUP.md)。
 
-```dotenv
-WECHAT_ONEBOT_ACCESS_TOKEN=REPLACE_WITH_ENDPOINT_TOKEN
-WECHAT_ONEBOT_ALLOWED_USERS=wxid_fixture_operator
-```
-
-配置后执行 `hermes gateway restart`（Docker 部署按原方式重启 gateway 容器）。不要再单独执行 `hermes plugins enable`，它会把工具集加入其他平台；若已泄漏，对每个平台执行 `hermes tools disable wechat_onebot --platform <p>`，微信侧执行 `hermes tools disable qq --platform wechat_onebot`。子目录安装升级不用 `hermes plugins update`（v0.22.5 无交互会拒绝），也不用 tree URL 或 `@tag`。v0.22.5 必须使用包含 `connect(is_reconnect=True)` 修复的适配器；反向 WS 和完整权限配置见 [SETUP](adapters/hermes/wechat_onebot/SETUP.md)。
-
-**AstrBot**：下载 `solwind-adapter-astrbot-<ver>.zip`，在插件管理上传 ZIP 或填写资产下载 URL；也可复制到部署的 `data/plugins/astrbot_plugin_wechat_onebot/`，在 AstrBot Python 环境运行 `python -m pip install -r data/plugins/astrbot_plugin_wechat_onebot/requirements.txt`。重启 AstrBot 后创建类型为 `wechat_onebot` 的消息平台，填写：
+**AstrBot**：下载 `solwind-adapter-astrbot-<ver>.zip` 并在插件管理上传安装，重启后新建 `wechat_onebot` 平台实例：
 
 ```json
 {"id":"wechat-main","type":"wechat_onebot","enable":true,"mode":"forward","url":"ws://solwind:3001","token":"REPLACE_WITH_ENDPOINT_TOKEN"}
 ```
 
-保存并重启 AstrBot，使用原生微信 ID 配置管理员和权限，保持实例 `id` 稳定。反向连接及媒体配置见 [AstrBot 说明](adapters/astrbot/astrbot_plugin_wechat_onebot/ENABLE.md)。
+保存并重启 AstrBot，保持实例 `id` 稳定。详见 [AstrBot 说明](adapters/astrbot/astrbot_plugin_wechat_onebot/ENABLE.md)。
 
 ### 3. 确认接入成功
 
-面板「OneBot 端点」显示后端已连接；后端加载独立微信平台并完成 `get_version_info` / 能力发现，日志无客户端导入、鉴权或平台不匹配错误，表示链路就绪。用白名单测试私聊或在允许的群中 @ 机器人，面板应出现对应事件与发送记录，后端应建立原生微信 ID 的会话并处理回复；在手机实际收到才确认收件成功。Hermes 群聊默认必须 @；同时检查网关白名单与框架自己的权限。
-
-MaiBot 与 Hermes 的实号后端 E2E 已于 2026-11-30 验证；AstrBot 目前仅声明假网关自动测试通过。后端无法连接时先检查端点端口/路径、令牌和容器网络；收不到私聊检查 `privateAllowlist`，媒体失败检查 `media.proxy.publicBaseUrl` 是否从后端可达。
-
-完整安装命令、Release ZIP 获取与升级步骤见 [后端适配器总览](adapters/README.md)。若使用 Docker Compose 将 SolWind 与后端部署在同一网络中，可参考叠加模板 [compose.backends.yaml](server/deploy/examples/compose.backends.yaml)。
+面板「OneBot 端点」显示后端已连接，后端完成 `get_version_info` 与能力发现且日志无鉴权或平台不匹配错误，即链路就绪。用白名单私聊或在允许的群 @ 机器人，面板出现事件与发送记录且手机收到回复即确认成功。MaiBot 与 Hermes 的实号后端 E2E 已于 2026-11-30 验证；AstrBot 目前仅声明假网关自动测试通过。完整适配器文档见 [adapters/README.md](adapters/README.md)，多容器叠加示例见 [compose.backends.yaml](server/deploy/examples/compose.backends.yaml)。
 
 ## 配置
 
 ### 配置来源
 
-- **运行期配置（权威来源）**：保存在数据目录 `<dataDir>/config.json`（共 147 项配置），通过管理面板的「设置」和「OneBot 端点」修改。大多数项支持热生效，监听地址、端口与上游模式改动需要重启。
-- **环境变量（仅启动引导与 Compose 编排）**：容器和本地启动不再读取旧原型的 `ONEBOT_*`、`WECHAT_*` 或 `MANAGER_*` 变量。
+- **运行期配置（权威来源）**：保存在 `<dataDir>/config.json`（共 147 项配置），在面板「设置」和「OneBot 端点」修改，多数热生效；监听地址、端口与上游模式改动需要重启。
+- **环境变量（仅部署编排与首次引导）**：不再读取旧原型的 `ONEBOT_*`、`WECHAT_*` 或 `MANAGER_*` 变量。
 
 ### 环境变量
 
 | 变量名 | 默认值 | 适用范围 | 说明 |
 | --- | --- | --- | --- |
-| `SOLWIND_TAG` | `local` / `headless` | Compose | 镜像标签；managed 默认 `local`，headless 默认 `headless` |
-| `PANEL_PUBLISH_ADDR` | `127.0.0.1` | Compose | 宿主机面板发布地址；局域网访问可改为 `0.0.0.0` |
+| `SOLWIND_VERSION` | `latest` | 预构建 Compose | GHCR 镜像版本标签（如 `0.1.0`、`0.1`、`latest`、`dev`） |
+| `SOLWIND_IMAGE_SUFFIX` | 空（headless 为 `-headless`） | 预构建 Compose | 镜像变体后缀，managed 留空，headless 设为 `-headless` |
+| `SOLWIND_IMAGE` | 空 | 预构建 Compose / 脚本 | 覆盖完整镜像引用（用于本地测试镜像，设置后脚本跳过 `pull`） |
+| `SOLWIND_NETWORK` | `solwind` | Compose | 共享 Docker 网络名，同机后端以 `external: true` 加入 |
+| `PANEL_PUBLISH_ADDR` | `127.0.0.1` | Compose | 宿主机面板发布地址；局域网直连或反代外置时可改为 `0.0.0.0` |
 | `PANEL_PORT` | `5088` | Compose | 面板与媒体代理端口，容器内外保持一致；仅首次建库时写入配置 |
-| `UPSTREAM_TOKEN_PATH` | 无（headless 必填） | headless Compose | 宿主机外部 daemon 令牌文件路径（建议 `0600`），只读挂载至 `/run/secrets/upstream-token` |
-| `SOLWIND_DATA_DIR` | `/data`（源码 `./data`） | 容器 / 源码 | 私有数据目录路径 |
-| `SOLWIND_BIND` | `0.0.0.0`（容器） | 首次初始化 | 首次生成 `config.json` 时的面板监听地址 |
-| `SOLWIND_PORT` | `5088`（容器） | 首次初始化 | 首次生成 `config.json` 时的面板端口 |
+| `SOLWIND_TAG` | `local` / `headless` | 源码构建 Compose | 源码构建镜像标签（`server/compose.yaml`） |
+| `UPSTREAM_TOKEN_PATH` | 无（headless 必填） | headless | 宿主机外部 daemon 令牌文件路径（`0600`，容器 UID 1000 可读） |
+| `SOLWIND_DATA_DIR` / `SOLWIND_BIND` / `SOLWIND_PORT` | `/data` / `0.0.0.0` / `5088` | 首次初始化 / 源码 | 数据目录与首次生成 `config.json` 的监听参数 |
 
-完整模板见 [server/.env.example](server/.env.example)。
+完整模板见 [server/.env.example](server/.env.example) 与 [deploy/compose.override.example.yaml](deploy/compose.override.example.yaml)。
 
 ### 常用运行期配置项
 
 | 配置键 | 默认值 | 生效方式 | 说明 |
 | --- | --- | --- | --- |
-| `media.proxy.publicBaseUrl` | 自动推导 | 热生效 / 重启 | 后端访问媒体的公共前缀（如 `http://solwind:5088/media/`）；同时作为面板外部 Host/Origin 白名单（此项需重启生效） |
+| `media.proxy.publicBaseUrl` | 自动推导 | 热生效 / 重启 | 后端访问媒体的公共前缀（如 `http://solwind:5088/media/`）；同时作为面板外部 Host/Origin 白名单（改此项需重启） |
 | `media.proxy.tokenTtlSeconds` | `3600` | 热生效 | 媒体令牌链接有效期（秒），期内可重复读取 |
 | `media.voice.transcodeFormat` | `mp3` | 热生效 | 入站语音转码格式（`mp3` / `wav` / `ogg` / `amr` / `raw`） |
 | `media.download.when` | `before_push` | 热生效 | `before_push` 推送前等待下载完成；`on_request` 按需拉取 |
@@ -262,27 +264,28 @@ MaiBot 与 Hermes 的实号后端 E2E 已于 2026-11-30 验证；AstrBot 目前�
 
 ## 升级与备份
 
-SolWind 所有持久状态都集中在数据目录 `/data`（默认命名卷 `solwind-data`）：
+### 升级
 
-| 路径 | 内容 | 需要备份 |
-| --- | --- | --- |
-| `/data/solwind.sqlite`（含 `-wal` / `-shm`） | ID 映射、事件游标、各端点 outbox、发送意图与面板账本 | 是 |
-| `/data/config.json` | 全局与端点配置 | 是 |
-| `/data/media-token-key`、`/data/db-id` | 媒体令牌密钥与消费者标识 | 是 |
-| `/data/panel/` | 面板密码散列与认证数据 | 是 |
-| `/data/native/` | managed 模式下内置 `wx` 的登录凭据与账号资料 | 是 |
+先停机备份数据卷，再选择以下任一方式升级（均复用原 `solwind-data` 数据卷，不丢失配置与微信会话）：
 
-不提供单独的 ID 导出导入；备份或迁移时**先停容器，再完整拷贝整个 `/data` 目录**：
+- **重跑一键脚本**（不覆盖已有 `.env` 里的端口/绑定设置，仅更新版本并拉取重启）：
+  ```bash
+  curl -fsSL https://github.com/VoidInTheShell/solwind/releases/latest/download/install.sh | bash
+  ```
+- **手动 Compose 升级**：在部署目录执行 `docker compose pull && docker compose up -d`。如需锁定特定版本，在 `.env` 中固定 `SOLWIND_VERSION=0.1.0`（或传 `--version 0.1.0`）。
+
+### 备份
+
+所有持久状态集中在数据目录 `/data`（命名卷 `solwind-data`）：`/data/solwind.sqlite`（含 `-wal`/`-shm`）、`/data/config.json`、`/data/media-token-key`、`/data/db-id`、`/data/panel/` 与 `/data/native/`。不提供单独的 ID 导出导入；备份或搬迁时**先停容器，再完整拷贝整个 `/data` 目录**：
 
 ```bash
-docker compose -f server/compose.yaml stop
-docker compose -f server/compose.yaml cp solwind:/data ./solwind-backup
+cd ~/solwind
+docker compose stop
+docker compose cp solwind:/data ./solwind-backup
 ```
 
 > [!CAUTION]
-> 备份目录包含微信登录会话与密钥，请按私有敏感数据保管，切勿提交到仓库。升级时使用同一数据卷重建启动，不要执行 `docker compose down -v`。
-
-升级步骤：停机备份后拉取目标版本代码，重新执行 `bash server/scripts/build-native.sh`（若原生基线变化）和 `docker compose -f server/compose.yaml up -d --build`。恢复备份到新环境时需保持目录归属为 UID/GID `1000` 且权限为 `0700`，详见 [部署指南](docs/deploy.md)。
+> 备份目录包含微信登录会话与密钥，请按私有敏感数据保管。升级时不要执行 `docker compose down -v` 或 `install.sh --purge`；恢复到新环境须保持归属 UID/GID `1000` 与权限 `0700`，详见 [部署指南](docs/deploy.md)。
 
 ## 常见问题
 
@@ -292,48 +295,45 @@ docker compose -f server/compose.yaml cp solwind:/data ./solwind-backup
 **原因**：managed 模式下内置 `wx` 尚未就绪、启动失败或数据目录权限不对；headless 模式下外部 daemon 不可达、URL 协议不合规或令牌文件无权限。
 
 **处理**：
-- 查看运行日志（面板「运行日志」或 `docker compose -f server/compose.yaml logs solwind`）。
+- 查看日志（面板「运行日志」或部署目录内执行 `docker compose logs solwind`）。
 - managed 模式确认数据目录归属 UID/GID `1000`、权限 `0700`，且未对同一目录启动两个实例；可在面板「微信客户端」点击重启。
-- headless 模式确认 `UPSTREAM_TOKEN_PATH` 文件在容器内 UID `1000` 可读，且 `upstream.url` 在容器网络可达（非本机地址必须使用 `https://`）。
+- headless 模式确认 `UPSTREAM_TOKEN_PATH` 文件对容器 UID `1000` 可读，且 `upstream.url` 在容器网络可达（非本机地址须为 `https://`）。
 
 </details>
 
 <details>
 <summary>首次扫码登录后长时间停留在“正在同步联系人和群”</summary>
 
-**原因**：手机确认登录后，`agent-wechat` 需拉取账号的联系人和群列表；好友和群数量较多时，首次同步可能持续数分钟，期间面板会保持同步提示直到 `contactSyncReady` 就绪。
+**原因**：手机确认登录后，`agent-wechat` 需拉取联系人与群列表；好友和群较多时可能持续数分钟，期间面板会等待 `contactSyncReady` 就绪。
 
-**处理**：保持容器运行并等待同步完成，不要反复重启或重复扫码。可在面板「运行日志」或「微信客户端」查看连接状态；同步完成后会自动切换为「在线」。
+**处理**：保持容器运行并等待同步完成，不要反复重启或重复扫码；可在「运行日志」或「微信客户端」查看状态。
 
 </details>
 
 <details>
 <summary>后端无法下载图片、语音或文件（媒体链接不可达）</summary>
 
-**原因**：`media.proxy.publicBaseUrl` 留空时，SolWind 按监听地址自动推导媒体链接；在 Docker 端口映射、跨容器或跨主机场景下，该推导地址（尤其是 `127.0.0.1`）在后端侧不可达。
+**原因**：`media.proxy.publicBaseUrl` 留空时按监听地址推导链接；跨容器或跨主机场景下 `127.0.0.1` 在后端侧不可达。
 
-**处理**：在面板「设置」中将 `media.proxy.publicBaseUrl` 设为后端实际可访问的地址（同 Docker 网络填 `http://solwind:5088/media/`，反代填 `https://solwind.example.com/media/`），保存后重启 `solwind`。如链接已过期（默认 1 小时），后端可调用 `get_image` / `get_record` / `get_msg` 获取新链接。
+**处理**：在面板「设置」将 `media.proxy.publicBaseUrl` 设为后端可达地址（同 `solwind` 网络填 `http://solwind:5088/media/`，反代填 `https://solwind.example.com/media/`），保存后重启 `solwind`。
 
 </details>
 
 <details>
 <summary>局域网或反向代理访问管理面板返回 403 host_rejected</summary>
 
-**原因**：管理面板校验 `Host` 与 `Origin`，默认仅允许监听地址与 `localhost` / `127.0.0.1`；经 Docker 端口映射或反向代理时，容器无法自动信任宿主机局域网地址或域名。
+**原因**：管理面板校验 `Host` 与 `Origin`，默认仅允许监听地址与 `localhost` / `127.0.0.1`。
 
-**处理**：
-- 在 `server/.env` 设置 `PANEL_PUBLISH_ADDR=0.0.0.0`（反向代理仅本机转发时可保持 `127.0.0.1`）。
-- 将 `media.proxy.publicBaseUrl` 设为对应的公共入口加 `/media/`（例如 `http://<主机局域网地址>:5088/media/` 或 `https://solwind.example.com/media/`），保存后重启容器。
-- 反向代理须保留原始 `Host`，对 SSE 路由关闭响应缓冲；不要依赖 `X-Forwarded-*` 放宽校验。详见 [部署指南](docs/deploy.md)。
+**处理**：在 `.env` 设置 `PANEL_PUBLISH_ADDR=0.0.0.0`（本机反代可保持 `127.0.0.1`），在面板将 `media.proxy.publicBaseUrl` 设为对应公共入口加 `/media/` 后重启；反代须保留原始 `Host` 并对 SSE 路由关闭响应缓冲，详见 [部署指南](docs/deploy.md)。
 
 </details>
 
 <details>
 <summary>语音转码或发送视频报编码器错误（voice_transcode_failed / media_encoder_unavailable）</summary>
 
-**原因**：入站语音转码依赖 FFmpeg（`pcm_s16le`、`libmp3lame`、`libopus`、`libopencore_amrnb`），`agent-wechat` 发送视频依赖 `ffprobe` 与 `libx264` / `aac`。源码运行环境若缺少这些编码器，或 `media.voice.ffmpegPath` 指向了精简版 FFmpeg，就会报错。
+**原因**：语音转码依赖 `pcm_s16le`、`libmp3lame`、`libopus`、`libopencore_amrnb`，视频发送依赖 `ffprobe` 与 `libx264` / `aac`。
 
-**处理**：优先使用仓库提供的 Docker 镜像（已从源码编译 FFmpeg 7.1.3 并在构建期校验上述全部编码器与 `ffprobe`）；源码运行时请安装包含上述编码器的完整 FFmpeg/ffprobe 并确认其在 `PATH` 中。
+**处理**：优先使用预构建 Docker 镜像（内置从源码编译并校验过全部编码器的 FFmpeg 7.1.3）；源码运行时请安装完整 FFmpeg/ffprobe。
 
 </details>
 
@@ -348,7 +348,8 @@ docker compose -f server/compose.yaml cp solwind:/data ./solwind-backup
 
 ```text
 .
-├── server/      # Node.js 24 网关运行时、SQLite 存储、面板后端、Dockerfile 与 Compose
+├── deploy/      # 一键安装脚本（install.sh）、预构建镜像 compose.yaml 与覆盖示例
+├── server/      # Node.js 24 网关运行时、SQLite 存储、面板后端、Dockerfile 与源码 Compose
 ├── web/         # React 19 + Vite 管理面板前端源码
 ├── clients/     # 共用 Python OneBot v11 客户端（clients/python/）
 ├── adapters/    # MaiBot、Hermes、AstrBot 后端适配器插件与打包脚本
@@ -356,26 +357,33 @@ docker compose -f server/compose.yaml cp solwind:/data ./solwind-backup
 └── scripts/     # 版本计算（version.mjs）与正式发布脚本（release.sh）
 ```
 
-### 常用命令
+### 从源码构建
 
-服务端类型检查、语法校验与自动化测试（全部使用假上游与假后端，不连真实微信）：
+如需从本仓库源码自行构建 managed 镜像（仓库根目录执行，需 Docker Buildx 与 Compose 2.17+）：
 
 ```bash
-cd server
-npm ci
-npm run typecheck
-npm run check
-npm test
-node scripts/runtime-smoke.js
+git clone https://github.com/VoidInTheShell/solwind.git
+cd solwind
+bash server/scripts/build-native.sh
+cp server/.env.example server/.env   # 可选，按需调整端口与发布地址
+docker compose -f server/compose.yaml up -d --build
+docker compose -f server/compose.yaml exec solwind cat /data/panel/manager/bootstrap-token
 ```
 
-前端类型检查、生产构建与本地开发（配合 `SOLWIND_PANEL_URL` 将 `/api` 和 `/media` 代理到本地后端）：
+更多本地构建与 headless 源码部署说明见 [部署指南](docs/deploy.md)。
+
+### 常用开发命令
+
+服务端类型检查、语法校验与测试（全部使用假上游与假后端，不连真实微信）：
 
 ```bash
-cd web
-npm ci
-npx tsc --noEmit
-npx vite build
+cd server && npm ci && npm run typecheck && npm run check && npm test
+```
+
+前端类型检查与构建：
+
+```bash
+cd web && npm ci && npx tsc --noEmit && npx vite build
 ```
 
 容器隔离冒烟检查（仓库根目录执行）：
@@ -385,19 +393,15 @@ bash server/scripts/container-smoke.sh
 bash server/scripts/bundled-container-smoke.sh
 ```
 
-双账号实号端到端验证驱动位于 `server/scripts/e2e-real/`，仅通过公开 OneBot 正向 WS 端点对明确配置的测试目标执行校验，用法与安全边界见 [实号 E2E 驱动说明](server/scripts/e2e-real/README.md)。
-
-### 代码约定
-
-开发分支、契约只读边界、测试隔离与设计风格要求见 [AGENTS.md](AGENTS.md)、[server/AGENTS.md](server/AGENTS.md) 与 [契约总览](docs/contract/README.md)。
+双账号实号端到端验证驱动位于 [server/scripts/e2e-real/README.md](server/scripts/e2e-real/README.md)。开发分支、契约只读边界与设计约定见 [AGENTS.md](AGENTS.md)、[server/AGENTS.md](server/AGENTS.md) 与 [契约总览](docs/contract/README.md)。
 
 ## 版本与发布
 
-日常集成在 `dev` 分支进行，推送后由 GitHub Actions 自动测试、打包并发布预发布版本 `v<基线>-dev.<N>`；确认稳定后使用 `scripts/release.sh` 快进 `main` 并打正式 tag（同时附带 AstrBot 与 MaiBot 插件 ZIP）。完整流程见 [分支、版本与发布](docs/release.md)。
+日常集成在 `dev` 分支进行，推送后由 GitHub Actions 自动测试、构建多架构（`linux/amd64`、`linux/arm64`）GHCR 镜像（`dev`、`<基线>-dev.<N>` 及 `-headless` 变体）并发布预发布版本 `v<基线>-dev.<N>`（自动清理旧预发布与旧 `*-dev.*` 镜像，保留最近 20 个）。确认稳定后使用 `scripts/release.sh` 快进 `main` 并打正式 tag `vX.Y.Z`，自动发布 GHCR 正式标签（`X.Y.Z`、`X.Y`、`latest` 及 `-headless` 变体）、源码包、适配器 ZIP、`install.sh`、`compose.yaml` 与 `SHA256SUMS`。完整流程见 [分支、版本与发布](docs/release.md)。
 
 ## 许可证
 
-- **本仓库**：除下面单独说明的目录外，均为 MIT License，见 [LICENSE](LICENSE)（含 `server/`、`web/`、`clients/python/`、Hermes 与 AstrBot 适配器）。
+- **本仓库**：除下面单独说明的目录外，均为 MIT License，见 [LICENSE](LICENSE)（含 `server/`、`web/`、`deploy/`、`clients/python/`、Hermes 与 AstrBot 适配器）。
 - **MaiBot 适配器（`adapters/maibot/wechat_adapter/`）**：[GPL-3.0-or-later](adapters/maibot/wechat_adapter/LICENSE)，衍生自 MaiBot-SnowLuma-Adapter 1.1.13，保留原作者署名与许可。
 - **Docker 镜像内附 FFmpeg 7.1.3**：启用 `--enable-gpl --enable-version3 --enable-libx264`，按 GPLv3 作为独立进程运行，不与 SolWind 链接；对应源码压缩包与 GPLv3 许可文本随镜像保存在 `/opt/ffmpeg/share/doc`。
 - **managed 镜像内附 `agent-wechat v3.2.1`（`wx`）**：取自上游公开 MIT 发布版本并校验 sha256，对应许可证与第三方声明随镜像保存在 `/usr/share/doc/agent-wechat-native`。

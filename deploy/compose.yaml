@@ -1,0 +1,40 @@
+# SolWind prebuilt container deployment (GHCR).
+# Run from the install directory: docker compose pull && docker compose up -d
+# Optional overrides (e.g. publish OneBot ports or headless secrets): compose.override.yaml
+services:
+  solwind:
+    image: ${SOLWIND_IMAGE:-ghcr.io/voidintheshell/solwind:${SOLWIND_VERSION:-latest}${SOLWIND_IMAGE_SUFFIX:-}}
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=192m,mode=1777
+    volumes:
+      - solwind-data:/data
+    ports:
+      # Default binds loopback only. To expose remotely, use a TLS reverse proxy or set
+      # PANEL_PUBLISH_ADDR=0.0.0.0 and configure media.proxy.publicBaseUrl in the panel.
+      - "${PANEL_PUBLISH_ADDR:-127.0.0.1}:${PANEL_PORT:-5088}:${PANEL_PORT:-5088}"
+    environment:
+      SOLWIND_DATA_DIR: /data
+      SOLWIND_BIND: 0.0.0.0
+      SOLWIND_PORT: "${PANEL_PORT:-5088}"
+    networks:
+      - solwind
+    healthcheck:
+      test: ["CMD", "node", "deploy/healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+volumes:
+  solwind-data:
+
+networks:
+  solwind:
+    name: ${SOLWIND_NETWORK:-solwind}
+    driver: bridge

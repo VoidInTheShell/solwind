@@ -1,0 +1,468 @@
+# Reusable multi-arch container smoke & GHCR publish workflow.
+# Builds linux/amd64 (ubuntu-24.04) and linux/arm64 (ubuntu-24.04-arm) natively
+# (no QEMU), runs --network none smoke tests on each arch before pushing by digest,
+# then merges manifests with docker buildx imagetools create.
+name: container-publish
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit SHA or ref to build
+        type: string
+        required: true
+      version:
+        description: Version string (e.g. 0.1.0-dev.12 or 0.1.0)
+        type: string
+        required: true
+      channel:
+        description: Publishing channel (dev or release)
+        type: string
+        required: true
+      push:
+        description: Push images to GHCR (false = smoke and build dry-run only)
+        type: boolean
+        required: false
+        default: false
+      keep:
+        description: Number of dev image versions to retain per variant
+        type: number
+        required: false
+        default: 20
+    outputs:
+      managed_digest:
+        description: Merged manifest list digest for managed variant
+        value: ${{ jobs.merge.outputs.managed_digest }}
+      headless_digest:
+        description: Merged manifest list digest for headless variant
+        value: ${{ jobs.merge.outputs.headless_digest }}
+      managed_tags:
+        description: Space-separated managed image tags
+        value: ${{ jobs.merge.outputs.managed_tags }}
+      headless_tags:
+        description: Space-separated headless image tags
+        value: ${{ jobs.merge.outputs.headless_tags }}
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA or branch to build
+        type: string
+        required: true
+        default: dev
+      version:
+        description: Version label for dry-run or publish
+        type: string
+        required: true
+        default: 0.0.0-dev.0
+      channel:
+        description: Publishing channel
+        type: choice
+        required: true
+        default: dev
+        options:
+          - dev
+          - release
+      push:
+        description: Push images to GHCR (leave false for dry-run)
+        type: boolean
+        required: false
+        default: false
+      keep:
+        description: Number of dev image versions to retain per variant
+        type: number
+        required: false
+        default: 20
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/voidintheshell/solwind
+  OCI_SOURCE: https://github.com/VoidInTheShell/solwind
+  OCI_DESC_MANAGED: >-
+    OneBot v11 gateway and admin panel for agent-wechat (managed). Also ships FFmpeg built with
+    GPLv3 options (separate process; source and licence in /opt/ffmpeg/share/doc) and the MIT
+    agent-wechat wx binary (notices in /usr/share/doc/agent-wechat-native).
+  OCI_DESC_HEADLESS: >-
+    OneBot v11 gateway and admin panel for agent-wechat (headless, external daemon). Also ships
+    FFmpeg built with GPLv3 options (separate process; source and licence in /opt/ffmpeg/share/doc).
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve commit SHA
+        id: meta
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: ${{ inputs.push }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch pinned agent-wechat wx release
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile.native
+          platforms: ${{ matrix.platform }}
+          outputs: type=local,dest=.native-artifact
+          cache-from: type=gha,scope=solwind-native-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-native-${{ matrix.arch }}
+
+      - name: Build test smoke image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: test
+          platforms: ${{ matrix.platform }}
+          tags: solwind:test
+          load: true
+          cache-from: type=gha,scope=solwind-img-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-img-${{ matrix.arch }}
+
+      - name: Run unit tests and fake runtime smoke (no network)
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 --memory 768m \
+            --tmpfs /tmp:rw,noexec,nosuid,size=192m,mode=1777 solwind:test
+
+      - name: Build bundled smoke image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: bundled-test
+          platforms: ${{ matrix.platform }}
+          build-contexts: |
+            native-bundle=.native-artifact
+          tags: solwind:bundled-test
+          load: true
+          cache-from: type=gha,scope=solwind-img-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-img-${{ matrix.arch }}
+
+      - name: Run real daemon packaging smoke (no network)
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 --memory 768m \
+            --tmpfs /tmp:rw,noexec,nosuid,size=192m,mode=1777 solwind:bundled-test
+
+      - name: Build and push managed image by digest
+        id: push-managed
+        if: ${{ inputs.push }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: managed
+          platforms: ${{ matrix.platform }}
+          build-contexts: |
+            native-bundle=.native-artifact
+          labels: |
+            org.opencontainers.image.title=SolWind
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.url=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=${{ env.OCI_DESC_MANAGED }}
+          provenance: mode=max
+          sbom: true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=solwind-img-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-img-${{ matrix.arch }}
+
+      - name: Dry-run build managed image
+        if: ${{ !inputs.push }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: managed
+          platforms: ${{ matrix.platform }}
+          build-contexts: |
+            native-bundle=.native-artifact
+          labels: |
+            org.opencontainers.image.title=SolWind
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.url=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=${{ env.OCI_DESC_MANAGED }}
+          cache-from: type=gha,scope=solwind-img-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-img-${{ matrix.arch }}
+
+      - name: Build and push headless image by digest
+        id: push-headless
+        if: ${{ inputs.push }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: headless
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.title=SolWind (headless)
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.url=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=${{ env.OCI_DESC_HEADLESS }}
+          provenance: mode=max
+          sbom: true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=solwind-img-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-img-${{ matrix.arch }}
+
+      - name: Dry-run build headless image
+        if: ${{ !inputs.push }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: headless
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.title=SolWind (headless)
+            org.opencontainers.image.source=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.url=${{ env.OCI_SOURCE }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=${{ env.OCI_DESC_HEADLESS }}
+          cache-from: type=gha,scope=solwind-img-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=solwind-img-${{ matrix.arch }}
+
+      - name: Export pushed digests
+        if: ${{ inputs.push }}
+        env:
+          MANAGED_DIGEST: ${{ steps.push-managed.outputs.digest }}
+          HEADLESS_DIGEST: ${{ steps.push-headless.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/digests/managed" "${RUNNER_TEMP}/digests/headless"
+          touch "${RUNNER_TEMP}/digests/managed/${MANAGED_DIGEST#sha256:}"
+          touch "${RUNNER_TEMP}/digests/headless/${HEADLESS_DIGEST#sha256:}"
+
+      - name: Upload managed digest artifact
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-managed-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/managed/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload headless digest artifact
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-headless-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/headless/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: merge and tag
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      managed_digest: ${{ steps.publish.outputs.managed_digest }}
+      headless_digest: ${{ steps.publish.outputs.headless_digest }}
+      managed_tags: ${{ steps.tags.outputs.managed_tags }}
+      headless_tags: ${{ steps.tags.outputs.headless_tags }}
+    steps:
+      - name: Compute target tags
+        id: tags
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          case "${CHANNEL}" in
+            dev)
+              managed_tags="dev ${VERSION}"
+              headless_tags="dev-headless ${VERSION}-headless"
+              ;;
+            release)
+              if ! [[ "${VERSION}" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+                echo "::error::Invalid release version: ${VERSION}"
+                exit 1
+              fi
+              minor="${BASH_REMATCH[1]}"
+              managed_tags="${VERSION} ${minor} latest"
+              headless_tags="${VERSION}-headless ${minor}-headless latest-headless"
+              ;;
+            *)
+              echo "::error::Unsupported channel: ${CHANNEL}"
+              exit 1
+              ;;
+          esac
+          echo "managed_tags=${managed_tags}" >> "$GITHUB_OUTPUT"
+          echo "headless_tags=${headless_tags}" >> "$GITHUB_OUTPUT"
+          echo "Managed tags:  ${managed_tags}"
+          echo "Headless tags: ${headless_tags}"
+
+      - uses: docker/setup-buildx-action@v3
+        if: ${{ inputs.push }}
+
+      - name: Log in to GHCR
+        if: ${{ inputs.push }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download managed digests
+        if: ${{ inputs.push }}
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests/managed
+          pattern: digests-managed-*
+          merge-multiple: true
+
+      - name: Download headless digests
+        if: ${{ inputs.push }}
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests/headless
+          pattern: digests-headless-*
+          merge-multiple: true
+
+      - name: Merge multi-arch manifests
+        id: publish
+        if: ${{ inputs.push }}
+        env:
+          MANAGED_TAGS: ${{ steps.tags.outputs.managed_tags }}
+          HEADLESS_TAGS: ${{ steps.tags.outputs.headless_tags }}
+        run: |
+          set -euo pipefail
+          merge_variant() {
+            local dir="$1" tags_str="$2" out_key="$3"
+            local tag_args=() img_args=() first_tag=""
+            for t in $tags_str; do
+              tag_args+=(-t "${IMAGE}:${t}")
+              if [ -z "$first_tag" ]; then
+                first_tag="$t"
+              fi
+            done
+            for f in "$dir"/*; do
+              [ -e "$f" ] || continue
+              img_args+=("${IMAGE}@sha256:$(basename "$f")")
+            done
+            if [ "${#img_args[@]}" -eq 0 ]; then
+              echo "::error::No digests found in ${dir}"
+              exit 1
+            fi
+            docker buildx imagetools create "${tag_args[@]}" "${img_args[@]}"
+            local digest
+            digest="$(docker buildx imagetools inspect "${IMAGE}:${first_tag}" --format '{{.Manifest.Digest}}')"
+            echo "${out_key}=${digest}" >> "$GITHUB_OUTPUT"
+            docker buildx imagetools inspect "${IMAGE}:${first_tag}"
+          }
+          merge_variant "${RUNNER_TEMP}/digests/managed" "${MANAGED_TAGS}" "managed_digest"
+          merge_variant "${RUNNER_TEMP}/digests/headless" "${HEADLESS_TAGS}" "headless_digest"
+
+      - name: Check GHCR package visibility and write summary
+        if: ${{ inputs.push }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANAGED_TAGS: ${{ steps.tags.outputs.managed_tags }}
+          HEADLESS_TAGS: ${{ steps.tags.outputs.headless_tags }}
+          MANAGED_DIGEST: ${{ steps.publish.outputs.managed_digest }}
+          HEADLESS_DIGEST: ${{ steps.publish.outputs.headless_digest }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER}"
+          vis="$(gh api "/users/${owner}/packages/container/solwind" --jq '.visibility' 2>/dev/null \
+            || gh api "/orgs/${owner}/packages/container/solwind" --jq '.visibility' 2>/dev/null \
+            || echo 'unknown')"
+          {
+            echo "## Published container images"
+            echo
+            echo "- **Managed** (\`${MANAGED_DIGEST}\`): ${MANAGED_TAGS}"
+            echo "- **Headless** (\`${HEADLESS_DIGEST}\`): ${HEADLESS_TAGS}"
+            echo "- **Registry**: \`${IMAGE}\` (platforms: \`linux/amd64\`, \`linux/arm64\`)"
+            echo "- **Package visibility**: \`${vis}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$vis" != "public" ]; then
+            echo "::warning::GHCR package visibility is '${vis}' (first push creates a private package by default). Set it to Public once in Package settings -> Danger Zone -> Change visibility."
+            {
+              echo
+              echo "> [!WARNING]"
+              echo "> GHCR package visibility is currently \`${vis}\`. First push to GHCR creates a **private** package by default even for public repositories."
+              echo "> One-time manual step for the owner: open \`https://github.com/users/${owner}/packages/container/solwind/settings\` -> **Danger Zone** -> **Change visibility** -> **Public**."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Prune old dev image versions
+        if: ${{ inputs.push && inputs.channel == 'dev' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ${{ inputs.keep }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER}"
+          api_base="/users/${owner}/packages/container/solwind/versions"
+          if ! versions="$(gh api --paginate "${api_base}?per_page=100" 2>/dev/null)"; then
+            api_base="/orgs/${owner}/packages/container/solwind/versions"
+            if ! versions="$(gh api --paginate "${api_base}?per_page=100" 2>/dev/null)"; then
+              echo "::warning::Could not list GHCR package versions to prune old dev tags; skipping prune."
+              exit 0
+            fi
+          fi
+          # Only consider versions whose tags are exclusively dev tags for one variant
+          # (never touch release tags, latest, untagged child manifests, or the current dev/dev-headless tag).
+          to_delete="$(printf '%s' "$versions" | jq -s --argjson keep "$KEEP" '
+            add
+            | (
+                [ .[]
+                  | select((.metadata.container.tags | length) > 0)
+                  | select(.metadata.container.tags | all(test("^(dev|[0-9]+\\.[0-9]+\\.[0-9]+-dev\\.[0-9]+)$")))
+                ] | sort_by(.created_at) | reverse | .[$keep:]
+                  | map(select(.metadata.container.tags | index("dev") | not))
+              ) + (
+                [ .[]
+                  | select((.metadata.container.tags | length) > 0)
+                  | select(.metadata.container.tags | all(test("^(dev-headless|[0-9]+\\.[0-9]+\\.[0-9]+-dev\\.[0-9]+-headless)$")))
+                ] | sort_by(.created_at) | reverse | .[$keep:]
+                  | map(select(.metadata.container.tags | index("dev-headless") | not))
+              )
+            | .[].id
+          ')"
+          for id in $to_delete; do
+            echo "Pruning old dev image version id=${id}"
+            gh api -X DELETE "${api_base}/${id}" || echo "::warning::Failed to delete version ${id}"
+          done
