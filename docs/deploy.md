@@ -7,8 +7,8 @@ solwind 是一个 Node.js 进程：同一端口提供管理面板与媒体代理
 以下命令均在仓库根目录执行，需要 Docker Engine、Buildx 和支持 additional_contexts 的 Compose（2.17+）。默认构建平台跟随 Docker 主机，CI 验证 Linux amd64；其他架构尚未验收。
 
 ```sh
-# 编译固定 agent-wechat v3.2.1 / 807044926db334f38f09cffc280f6a72cd5d0a3a
-# 导出原生文件与许可声明，供 managed 的命名构建上下文使用
+# 下载 agent-wechat v3.2.1 官方发布的 wx（sha256 已固定在 Dockerfile.native），
+# 连同固定源码提交 807044926db3… 中的许可声明导出，供 managed 的命名构建上下文使用
 bash server/scripts/build-native.sh
 docker build -f server/Dockerfile --build-context native-bundle=.native-artifact -t solwind:local .
 # 可选：把原生制品单独保存成镜像（不作为可运行服务）
@@ -25,12 +25,12 @@ docker build -f server/Dockerfile --target headless -t solwind:headless .
 docker compose -f server/compose.yaml up -d --build
 docker compose -f server/compose.yaml ps
 # 首次 bootstrap token 只在私有文件中，不写日志
-docker compose -f server/compose.yaml exec solwind cat /data/panel/bootstrap-token
+docker compose -f server/compose.yaml exec solwind cat /data/panel/manager/bootstrap-token
 ```
 
 打开 http://127.0.0.1:5088，以 bootstrap token 设置新的面板密码，再在面板完成微信登录和 OneBot 端点配置。数据卷初建时由镜像初始化为 UID/GID 1000、0700；使用 bind mount 时须提前设置同样的所有权和权限。不要对同一个数据目录同时启动两个实例。
 
-默认只发布主机 127.0.0.1。远程访问可用 SSH 本地转发保持相同端口。首次部署可用 PANEL_PORT=5090 改端口，容器内外保持一致；PANEL_PUBLISH_ADDR 控制主机发布地址。域名/TLS 入口通过设置 `media.proxy.publicBaseUrl` 声明可信公共地址，例如 `https://solwind.example.com/media/`，保存后重启 solwind。组合运行时从该 URL 提取 origin 传给面板，允许该域名的 Host 和精确 Origin，并为 HTTPS 开启 Secure cookie。反向代理保留原始 Host，转发 `/api/`、`/media/` 和静态页面到同一面板端口；SSE 路由关闭响应缓冲。不要依赖 X-Forwarded-* 改变信任范围。该键留空时仍按本地监听地址自动生成媒体 URL；媒体 URL 与面板入口共用 origin。
+默认只发布主机 127.0.0.1。远程访问可用 SSH 本地转发保持相同端口。要在局域网直接访问：在 `server/.env` 写 `PANEL_PUBLISH_ADDR=0.0.0.0`，并把 `media.proxy.publicBaseUrl` 设为 `http://<主机局域网地址>:5088/media/`——面板只接受与监听地址或该公共地址一致的 Host，经 Docker 端口映射时容器看不到主机地址。首次登录前可停容器后用 ConfigStore 离线写入该键。首次部署可用 PANEL_PORT=5090 改端口，容器内外保持一致；PANEL_PUBLISH_ADDR 控制主机发布地址。域名/TLS 入口通过设置 `media.proxy.publicBaseUrl` 声明可信公共地址，例如 `https://solwind.example.com/media/`，保存后重启 solwind。组合运行时从该 URL 提取 origin 传给面板，允许该域名的 Host 和精确 Origin，并为 HTTPS 开启 Secure cookie。反向代理保留原始 Host，转发 `/api/`、`/media/` 和静态页面到同一面板端口；SSE 路由关闭响应缓冲。不要依赖 X-Forwarded-* 改变信任范围。该键留空时仍按本地监听地址自动生成媒体 URL；媒体 URL 与面板入口共用 origin。
 
 容器只保留 SOLWIND_DATA_DIR、SOLWIND_BIND、SOLWIND_PORT 三个 bootstrap 环境变量；监听值仅在新配置创建时写入 ConfigStore，已有配置由面板管理。修改已有监听端口时，同时修改面板保存值和 Compose 的 PANEL_PORT，并重启。业务配置不使用 ONEBOT_*、WECHAT_* 或旧 manager 环境变量。
 
@@ -49,7 +49,7 @@ docker compose -f server/compose.headless.yaml build
 docker compose -f server/compose.headless.yaml run --rm --no-deps solwind \
   node deploy/configure-headless.js http://daemon:6174 wxid_fixture_account
 docker compose -f server/compose.headless.yaml up -d
-docker compose -f server/compose.headless.yaml exec solwind cat /data/panel/bootstrap-token
+docker compose -f server/compose.headless.yaml exec solwind cat /data/panel/manager/bootstrap-token
 ```
 
 离线初始化器使用同一 ConfigStore 校验并保存 upstream.mode/url/accountId/tokenFile。后续在面板管理配置；不要让 headless 面板切换 managed 模式，因为镜像中没有 wx。managed 与 headless 默认使用同一 Compose 项目卷名，切换前必须停止旧实例并核实数据目录绑定身份。

@@ -1,6 +1,6 @@
 # agent-wechat-onebot
 
-Independent OneBot v11 gateway for the agent-wechat native HTTP/SSE API. Do not copy SnowLuma source or extract its native binaries. The default management image bundles agent-wechat compiled locally from the pinned MIT upstream checkout, retaining its license and third-party notices. Do not modify the neighboring repositories.
+Independent OneBot v11 gateway for the agent-wechat native HTTP/SSE API. Do not copy SnowLuma source or extract its native binaries. The default management image bundles the official agent-wechat v3.2.1 `wx` release binary (sha256 pinned in `Dockerfile.native`), with license and third-party notices from the same pinned source commit. Do not modify the neighboring repositories.
 
 - Use Node.js ESM, built-in SQLite, and the `ws` package; keep dependencies minimal.
 - Validate backend identity, account, messages and inputs at boundaries. Preserve opaque native IDs as strings.

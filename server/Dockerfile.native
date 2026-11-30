@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Build context is the repository root. Compile only the pinned public MIT upstream.
+# Build context is the repository root. Prebuilt wx from the pinned public MIT upstream release;
+# licence and notice files come from the same pinned source commit.
 FROM debian:bookworm-slim AS native-source
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -8,17 +9,23 @@ RUN git init && git remote add origin https://github.com/thisnick/agent-wechat.g
     && git fetch --depth=1 origin 807044926db334f38f09cffc280f6a72cd5d0a3a \
     && git checkout --detach FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = 807044926db334f38f09cffc280f6a72cd5d0a3a
-FROM rust:1.93.1-bookworm AS native-build
-RUN apt-get update && apt-get install -y --no-install-recommends cmake \
+# Use the official prebuilt wx from the v3.2.1 release (built from the same pinned commit,
+# see the release's wx-v3.2.1-checksums.json: sourceCommit 807044926db3…, minimumGlibc 2.36).
+# The sha256 values are pinned here; a changed asset fails the build.
+FROM debian:bookworm-slim AS native-build
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-WORKDIR /build
-ENV CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
-COPY --from=native-source /source/packages/native-client-rust/ ./
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/build/target \
-    cargo build --release --locked --package wx-native \
-    && install -Dm755 target/release/wx /out/wx
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) asset=wx-v3.2.1-linux-x64-gnu; sha=be7f8f8d0951fee773afd96c132201dc6e757654d2fd881a0ae7b501aad2b819 ;; \
+      arm64) asset=wx-v3.2.1-linux-arm64-gnu; sha=b96bba24ac8b5df233f2e171c5369095b9476d5ad8540652be5bc920b094ee1a ;; \
+      *) echo "no prebuilt wx for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/wx "https://github.com/thisnick/agent-wechat/releases/download/v3.2.1/$asset"; \
+    echo "$sha  /tmp/wx" | sha256sum -c -; \
+    install -Dm755 /tmp/wx /out/wx; \
+    /out/wx --version
 
 FROM scratch AS native-artifact
 LABEL org.opencontainers.image.source="https://github.com/thisnick/agent-wechat" \
@@ -26,14 +33,14 @@ LABEL org.opencontainers.image.source="https://github.com/thisnick/agent-wechat"
 COPY --from=native-build /out/wx /usr/local/bin/wx
 COPY --from=native-source /source/LICENSE /usr/share/doc/agent-wechat-native/LICENSE
 COPY --from=native-source /source/packages/cli/THIRD_PARTY_NOTICES.txt /usr/share/doc/agent-wechat-native/THIRD-PARTY-NOTICES.txt
-COPY --from=native-build /build/crates/wechat-protocol/NOTICE /usr/share/doc/agent-wechat-native/NOTICE
-COPY --from=native-build /build/crates/wechat-protocol/fixtures/LICENSE-CITIZENLAB /usr/share/doc/agent-wechat-native/LICENSE-CITIZENLAB
-COPY --from=native-build /build/crates/wechat-protocol/vendor/silk/LICENSE-MIT /usr/share/doc/agent-wechat-native/LICENSE-SILK-MIT
-COPY --from=native-build /build/crates/wechat-protocol/vendor/silk/LICENSE-SDK /usr/share/doc/agent-wechat-native/LICENSE-SILK-SDK
-COPY --from=native-build /build/crates/wechat-media/NOTICE.md /usr/share/doc/agent-wechat-native/NOTICE-WXGF
-COPY --from=native-build /build/crates/wechat-media/LICENSE-CHATLOG /usr/share/doc/agent-wechat-native/LICENSE-CHATLOG
-COPY --from=native-build /build/crates/wechat-calls/NOTICE.md /usr/share/doc/agent-wechat-native/NOTICE-CALLS
-COPY --from=native-build /build/crates/wechat-calls/LICENSE-OPUS /usr/share/doc/agent-wechat-native/LICENSE-OPUS
-COPY --from=native-build /build/crates/wechat-calls/LICENSE-OPUSIC /usr/share/doc/agent-wechat-native/LICENSE-OPUSIC
-COPY --from=native-build /build/crates/wechat-audio/LICENSE.sys-voice /usr/share/doc/agent-wechat-native/LICENSE-SYS-VOICE
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-protocol/NOTICE /usr/share/doc/agent-wechat-native/NOTICE
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-protocol/fixtures/LICENSE-CITIZENLAB /usr/share/doc/agent-wechat-native/LICENSE-CITIZENLAB
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-protocol/vendor/silk/LICENSE-MIT /usr/share/doc/agent-wechat-native/LICENSE-SILK-MIT
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-protocol/vendor/silk/LICENSE-SDK /usr/share/doc/agent-wechat-native/LICENSE-SILK-SDK
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-media/NOTICE.md /usr/share/doc/agent-wechat-native/NOTICE-WXGF
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-media/LICENSE-CHATLOG /usr/share/doc/agent-wechat-native/LICENSE-CHATLOG
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-calls/NOTICE.md /usr/share/doc/agent-wechat-native/NOTICE-CALLS
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-calls/LICENSE-OPUS /usr/share/doc/agent-wechat-native/LICENSE-OPUS
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-calls/LICENSE-OPUSIC /usr/share/doc/agent-wechat-native/LICENSE-OPUSIC
+COPY --from=native-source /source/packages/native-client-rust/crates/wechat-audio/LICENSE.sys-voice /usr/share/doc/agent-wechat-native/LICENSE-SYS-VOICE
 CMD ["/usr/local/bin/wx", "--version"]

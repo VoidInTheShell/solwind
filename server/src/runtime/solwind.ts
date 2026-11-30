@@ -75,6 +75,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
   let supervisor: Awaited<ReturnType<typeof startBundledNative>> | undefined;
   let closed = false, intake: Intake | undefined, panel: Awaited<ReturnType<typeof startPanel>> | undefined;
   let nativeAccount: NativeAccount | undefined, nativeStatus: NativeStatus | undefined;
+  // The account resource has no nickname; the own contact row carries nickname and WeChat ID alias.
+  let ownProfile: { nickname: string; alias: string } | undefined;
   let available = false, uploadLimit = effective.media.upload.maxBytes, upstreamUploadLimit = 0;
   const binding: StoreBinding = store.binding() ?? { serverId: '', accountId: effective.upstream.accountId, ownUsername: '' };
   const startedAt = new Date().toISOString();
@@ -134,6 +136,10 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         const next = { serverId: status.serverId, accountId: account.id, ownUsername: account.ownUsername };
         store.bind(next); Object.assign(binding, next);
       }
+      if (account.ownUsername) {
+        const self = await native.contact(account.ownUsername).catch(() => undefined);
+        if (self) ownProfile = { nickname: self.nickname || self.displayName || '', alias: self.alias ?? '' };
+      }
       nativeStatus = status; nativeAccount = account; available = true;
       upstreamUploadLimit = caps.mediaUploadMaxBytes;
       uploadLimit = effective.media.upload.maxBytes || upstreamUploadLimit;
@@ -149,7 +155,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       const snapshot = intake?.snapshot();
       const own = nativeAccount?.ownUsername ?? binding.ownUsername;
       const account: Account = { wxid: own, selfId: own ? store.peer('user', own).num : 0,
-        nickname: nativeAccount?.alias ?? '', alias: nativeAccount?.alias ?? '',
+        nickname: ownProfile?.nickname ?? '', alias: ownProfile?.alias ?? '',
         state: !available ? 'unknown' : !nativeAccount?.authenticated ? 'signed_out' : ['online', 'connected'].includes(nativeAccount.connection) ? 'online' : nativeAccount.connection === 'reconnecting' ? 'connecting' : 'offline',
         loginState: null, daemon: { version: nativeStatus?.version.version ?? '', serverId: nativeStatus?.serverId ?? '', url, mode: upstream.mode,
           ...(supervisor ? { pid: supervisor.inspect().pid ?? undefined, startedAt, restarts24h: restarts.filter(at => at > Date.now() - 86400000).length, dataDir: upstream.managed.dataDir } : {}) },
