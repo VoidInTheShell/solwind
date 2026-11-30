@@ -1,0 +1,264 @@
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { resolve, relative, extname, join, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isIP } from 'node:net';
+import type { NativePort } from '../contract/native.ts';
+import type { ActionDispatcher, PanelStorePort, StorePort } from '../contract/store.ts';
+import type { Chat, Endpoint, Metrics, Overview, LogLine, Page, PageQuery, EndpointKey, GlobalKey, ValuePatch } from '../contract/panel-api.ts';
+import type { ActionRequest } from '../contract/onebot.ts';
+import { ManagerStorage, ManagerError, plain, shape, fail } from '../runtime/private-files.ts';
+import { ConfigStore, ConfigError } from '../config/store.ts';
+import { ManagerAuth } from './auth.ts';
+import { PanelClient } from './client.ts';
+import type { ClientRuntime } from './client.ts';
+import { PanelStreams } from './streams.ts';
+import { toEndpointDto, toEndpointLogDto, classifyPeerAndThread } from './dto-mapper.ts';
+import type { EndpointRuntimeSnapshot } from './dto-mapper.ts';
+import { DEBUG_ACTIONS, UpstreamCallRecorder } from './debug-actions.ts';
+import { streamDebugUpload } from './multipart.ts';
+
+export interface PanelOptions {
+  dataDir: string; config: ConfigStore; native: NativePort; dispatcher: ActionDispatcher;
+  store: PanelStorePort & Pick<StorePort, 'peer'>; runtime: ClientRuntime;
+  metrics: () => Metrics | Promise<Metrics>;
+  needsReview: () => Overview['needsReview'] | Promise<Overview['needsReview']>;
+  chatRuntime?: (native: string) => { in24h: number };
+  endpointRuntime: (id: string) => EndpointRuntimeSnapshot;
+  recorder?: UpstreamCallRecorder; streams?: PanelStreams;
+  host?: string; port?: number; webRoot?: string; bootstrapToken?: string;
+  /** Exact public origin when terminated by a trusted reverse proxy; never trust forwarded headers. */
+  publicOrigin?: string; version?: string;
+}
+function text(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value) throw new ConfigError('invalid_request', 400, `${field} 必须是非空文本`);
+  return value;
+}
+function pageQuery(url: URL): PageQuery {
+  const page = Number(url.searchParams.get('page') ?? 1), pageSize = Number(url.searchParams.get('pageSize') ?? 20);
+  if (!Number.isSafeInteger(page) || page < 1 || ![10,20,50,100].includes(pageSize)) fail('invalid_request', 400);
+  const order = url.searchParams.get('order') ?? 'asc';
+  if (!['asc','desc'].includes(order)) fail('invalid_request', 400);
+  return { page, pageSize: pageSize as PageQuery['pageSize'], q: url.searchParams.get('q') ?? '', sort: url.searchParams.get('sort') ?? undefined, order: order as 'asc' | 'desc' };
+}
+function paginate<T extends object>(rows: T[], query: PageQuery): Page<T> {
+  const page = query.page ?? 1, pageSize = query.pageSize ?? 20;
+  let items = rows.filter(row => !query.q || Object.values(row).some(v => typeof v === 'string' || typeof v === 'number' ? String(v).toLowerCase().includes(query.q!.toLowerCase()) : false));
+  if (query.sort) {
+    const sort = query.sort;
+    items = [...items].sort((a,b) => {
+      const av = Reflect.get(a, sort) as unknown, bv = Reflect.get(b, sort) as unknown;
+      const n = typeof av === 'number' && typeof bv === 'number' ? av-bv : String(av ?? '').localeCompare(String(bv ?? ''));
+      return query.order === 'desc' ? -n : n;
+    });
+  }
+  return { items: items.slice((page-1)*pageSize, page*pageSize), total: items.length, page, pageSize };
+}
+async function body(req: IncomingMessage): Promise<unknown> {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) fail('invalid_request', 400);
+  const chunks: Buffer[] = []; let size = 0;
+  for await (const chunk of req) { size += chunk.length; if (size > 1048576) fail('request_too_large', 413); chunks.push(Buffer.from(chunk)); }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail('invalid_request', 400); }
+}
+const CONTENT: Record<string,string> = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.css':'text/css; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.woff2':'font/woff2', '.webp':'image/webp', '.json':'application/json' };
+export async function startPanel(options: PanelOptions) {
+  const { config, native, store } = options;
+  // Fresh auth namespace: never import prototype manager/auth.json or its bootstrap token.
+  const storage = new ManagerStorage(join(options.dataDir, 'panel'));
+  const auth = new ManagerAuth(storage, { bootstrapToken: options.bootstrapToken, secure: options.publicOrigin?.startsWith('https:') ?? false,
+    idleMs: () => config.getGlobal('manager.session.idleMinutes')*60000,
+    absoluteMs: () => config.getGlobal('manager.session.absoluteHours')*3600000 });
+  config.setPasswordHooks({ isConfigured: () => auth.initialized, onChange: password => auth.setPassword(password) });
+  const client = new PanelClient(native, config, options.runtime), streams = options.streams ?? new PanelStreams();
+  const recorder = options.recorder ?? new UpstreamCallRecorder();
+  const host = options.host ?? config.getGlobal('manager.host');
+  const port = options.port ?? config.getGlobal('manager.port');
+  const endpoint = (id: string): Endpoint => {
+    const flat = config.getEndpoint(id); if (!flat) fail('not_found', 404);
+    return toEndpointDto(flat, options.endpointRuntime(id));
+  };
+  const endpoints = () => config.getEndpoints().map(ep => endpoint(ep['endpoints[].id']));
+  const overview = async (): Promise<Overview> => ({ client: await client.state(), endpoints: endpoints(), metrics: await options.metrics(), needsReview: await options.needsReview() });
+  async function chats(): Promise<Chat[]> {
+    const rows: Chat[] = [], overrides = new Map(store.conversations().map(row => [row.native, row]));
+    let cursor: string | null = null;
+    do {
+      const page = await native.threads({ cursor });
+      for (const item of page.items) {
+        if ('deleted' in item) continue;
+        const classification = classifyPeerAndThread(item.peerId, { classification: item.classification, threadKind: item.kind });
+        const num = store.peer(classification.kind === 'T02' || classification.kind === 'T03' ? 'group' : 'user', item.peerId).num;
+        const override = overrides.get(item.id);
+        rows.push({ id: item.id, num, name: item.displayName ?? item.peerId, ...classification, lastAt: item.lastMessage?.createdAt ?? override?.last_inbound_at ?? '', in24h: options.chatRuntime?.(item.id).in24h ?? 0, forward: override?.forward ?? 'default' });
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return rows;
+  }
+  let boundPort = port;
+  const sessionBody = (req: IncomingMessage) => {
+    const session = auth.session(req);
+    return { initialized: auth.initialized, authenticated: !!session, managed: config.getGlobal('upstream.mode') === 'managed', ...(session ? { csrfToken: session.csrf } : {}) };
+  };
+  const json = (res: ServerResponse, value: unknown, status = 200) => { res.writeHead(status, { 'Content-Type':'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
+  function validate(req: IncomingMessage) {
+    const hosts = new Set([`${host.includes(':') ? `[${host}]` : host}:${boundPort}`]);
+    if (['127.0.0.1','0.0.0.0','::1','::'].includes(host)) { hosts.add(`localhost:${boundPort}`); hosts.add(`127.0.0.1:${boundPort}`); }
+    if (['0.0.0.0','::'].includes(host) && isIP(req.socket.localAddress ?? '')) hosts.add(`${req.socket.localAddress!.includes(':') ? `[${req.socket.localAddress}]` : req.socket.localAddress}:${boundPort}`);
+    if (options.publicOrigin) hosts.add(new URL(options.publicOrigin).host);
+    const authority = req.headers.host;
+    if (!authority || !hosts.has(authority.toLowerCase()) || req.rawHeaders.filter((v,i) => i%2 === 0 && v.toLowerCase() === 'host').length !== 1) fail('host_rejected',403);
+    const origin = options.publicOrigin && new URL(options.publicOrigin).host === authority ? options.publicOrigin : `http://${authority}`;
+    if (req.headers.origin !== undefined && req.headers.origin !== origin) fail('origin_rejected',403);
+    if (!['GET','HEAD'].includes(req.method ?? '') && !req.headers.origin) fail('origin_rejected',403);
+    if (req.headers['sec-fetch-site'] === 'cross-site') fail('origin_rejected',403);
+  }
+  async function staticFile(req: IncomingMessage, res: ServerResponse, raw: string) {
+    if (!['GET','HEAD'].includes(req.method ?? '')) fail('not_found',404);
+    let path: string; try { path = decodeURIComponent(raw); } catch { fail('not_found',404); }
+    if (path.includes('\\') || path.includes('\0') || path.startsWith('//') || path.split('/').some(s => s === '.' || s === '..')) fail('not_found',404);
+    const root = resolve(options.webRoot ?? fileURLToPath(new URL('../../../web/dist/',import.meta.url)));
+    let target = resolve(root, `.${path}`);
+    if (!extname(path)) target = join(root,'index.html');
+    try {
+      const canonical = await realpath(target), canonicalRoot = await realpath(root), rel = relative(canonicalRoot,canonical);
+      if (rel.startsWith('..') || isAbsolute(rel)) fail('not_found',404);
+      const type = CONTENT[extname(target)]; if (!type || !(await stat(canonical)).isFile()) fail('not_found',404);
+      const bytes = await readFile(canonical); res.writeHead(200, { 'Content-Type': type, 'Content-Length': bytes.length }); res.end(req.method === 'HEAD' ? undefined : bytes);
+    } catch (e) { if (e instanceof ManagerError) throw e; fail('not_found',404); }
+  }
+  const logMatches = (line: LogLine, u: URL) => (!u.searchParams.get('level') || line.level === u.searchParams.get('level')) && (!u.searchParams.get('source') || line.source === u.searchParams.get('source')) && (!u.searchParams.get('after') || line.at > u.searchParams.get('after')!) && (!u.searchParams.get('q') || line.text.toLowerCase().includes(u.searchParams.get('q')!.toLowerCase()));
+  async function route(req: IncomingMessage, res: ServerResponse) {
+    validate(req);
+    const raw = req.url ?? '/'; if (!raw.startsWith('/') || raw.startsWith('//') || /[\\\x00-\x20\x7f]/.test(raw)) fail('invalid_request',400);
+    const u = new URL(raw,'http://panel.invalid'), path = u.pathname, method = req.method;
+    if (!path.startsWith('/api/')) return staticFile(req,res,raw.split('?')[0]);
+    if (method === 'GET' && path === '/api/session') return json(res,sessionBody(req));
+    if (method === 'POST' && ['/api/session/login','/api/session/bootstrap'].includes(path)) {
+      const input = await body(req), peer = req.socket.remoteAddress ?? '';
+      const result = path.endsWith('bootstrap') ? await auth.bootstrapLogin(input,peer) : await auth.login(input,peer);
+      res.setHeader('Set-Cookie',result.cookie); return json(res,{ ...result.body, managed: config.getGlobal('upstream.mode') === 'managed' });
+    }
+    const session = auth.session(req); if (!session) fail('unauthenticated',401);
+    const alive = () => auth.sessions.has(session.key) && Date.now()-session.created <= auth.absoluteMs() && Date.now()-(auth.sessions.get(session.key)?.last ?? 0) <= auth.idleMs();
+    if (!['GET','HEAD'].includes(method ?? '')) auth.csrf(req,session);
+    if (method === 'GET') {
+      if (path === '/api/overview') return json(res,await overview());
+      if (path === '/api/client') return json(res,await client.state());
+      if (path === '/api/endpoints') return json(res,endpoints());
+      if (path === '/api/config') return json(res,config.snapshot());
+      if (path === '/api/about') return json(res,{ version: options.version ?? '0.1.0', node: process.version, uptimeSeconds: process.uptime(), platform: process.platform });
+      if (path === '/api/chats') return json(res,paginate((await chats()).filter(c => !u.searchParams.get('kind') || c.kind === u.searchParams.get('kind')),pageQuery(u)));
+      if (path === '/api/debug/actions') return json(res,DEBUG_ACTIONS);
+      if (path === '/api/logs') return json(res,paginate(streams.logs.filter(l => logMatches(l,u)),pageQuery(u)));
+      if (path === '/api/state/stream') return streams.subscribe('state',res,{ event:'ready',data:await overview() },alive);
+      if (path === '/api/logs/stream') return streams.subscribe('logs',res,{ event:'ready',data:paginate(streams.logs.filter(l => logMatches(l,u)),pageQuery(u)) },alive,e => e.event !== 'log' || logMatches(e.data,u));
+      if (path === '/api/debug/stream') {
+        streams.subscribe('debug',res,{ event:'ready',data:{ at:new Date().toISOString() } },alive,e => !['event','action','upstream'].includes(e.event) || (e.data !== null && 'kind' in e.data && (!u.searchParams.get('kind') || e.data.kind === u.searchParams.get('kind')) && (!u.searchParams.get('endpoint') || ('endpoint' in e.data && e.data.endpoint === u.searchParams.get('endpoint')))), streams.activities.map(row => ({ event: row.kind, id: String(row.id), data: row }) as import('../contract/panel-api.ts').DebugStreamEvent));
+        return;
+      }
+      if (path === '/api/client/login/qr' || path === '/api/client/avatar') {
+        const generation = Number(u.searchParams.get('generation'));
+        if (path.endsWith('/qr') && (!Number.isSafeInteger(generation) || generation < 1)) fail('invalid_request',400);
+        const binary = path.endsWith('/qr') ? await client.qr(text(u.searchParams.get('attemptId'),'attemptId'),generation) : await options.runtime.avatar(u.searchParams.get('native') ?? undefined);
+        res.writeHead(200,{ 'Content-Type':binary.contentType }); return res.end(binary.bytes);
+      }
+      const ep = /^\/api\/endpoints\/([^/]+)(\/logs)?$/.exec(path);
+      if (ep) {
+        const id = decodeURIComponent(ep[1]); endpoint(id);
+        if (!ep[2]) return json(res,config.endpointEditor(id,flat => toEndpointDto(flat,options.endpointRuntime(id))));
+        const q = pageQuery(u), page = q.page!, pageSize = q.pageSize!;
+        const rows = store.endpointLogs(id,{ offset:(page-1)*pageSize,limit:pageSize,q:q.q,kind:u.searchParams.get('kind') ?? undefined,result:u.searchParams.get('result') ?? undefined });
+        return json(res,{ items:rows.items.map(toEndpointLogDto),total:rows.total,page,pageSize });
+      }
+    }
+    if (method === 'POST' && path === '/api/debug/upload') {
+      const upstreamLimit = (await native.capabilities()).mediaUploadMaxBytes;
+      const configuredLimit = config.getGlobal('media.upload.maxBytes');
+      const limit = configuredLimit ? Math.min(configuredLimit, upstreamLimit) : upstreamLimit;
+      const uploaded = await streamDebugUpload(req,{ dataDir:options.dataDir,maxBytes:limit }); return json(res,{ file:uploaded.file },201);
+    }
+    if (!['POST','PATCH','DELETE'].includes(method ?? '')) fail('not_found',404);
+    const input = await body(req);
+    if (path === '/api/session/logout' && method === 'POST') { shape(input,[]); res.setHeader('Set-Cookie',auth.logout(session)); return json(res,{ authenticated:false }); }
+    if (path === '/api/session/password' && method === 'POST') { res.setHeader('Set-Cookie',await auth.change(input,req.socket.remoteAddress ?? '')); return json(res,{ authenticated:false }); }
+    if (path === '/api/config' && method === 'PATCH') { const b = shape(input,['revision','values']); return json(res,await config.patchGlobal(b.revision,b.values as ValuePatch<GlobalKey>)); }
+    if (path === '/api/config/apply' && method === 'POST') { shape(input,[]); return json(res,await config.apply()); }
+    if (path === '/api/endpoints' && method === 'POST') {
+      const b = shape(input,['values']), result = await config.createEndpoint(b.values as ValuePatch<EndpointKey>);
+      return json(res,config.endpointEditor(result.flat['endpoints[].id'],toEndpointDto),201);
+    }
+    const ep = /^\/api\/endpoints\/([^/]+)$/.exec(path);
+    if (ep && ['PATCH','DELETE'].includes(method!)) {
+      const id = decodeURIComponent(ep[1]), b = shape(input,method === 'PATCH' ? ['revision','values'] : ['revision']);
+      if (method === 'DELETE') { await config.deleteEndpoint(id,b.revision); return json(res,{ deleted:true }); }
+      await config.patchEndpoint(id,b.revision,b.values as ValuePatch<EndpointKey>); return json(res,config.endpointEditor(id,toEndpointDto));
+    }
+    if (path === '/api/chats/sync' && method === 'POST') {
+      shape(input,[]); const [contacts,groups] = await Promise.all([native.syncContacts(),native.syncGroups()]);
+      return json(res,{ operationId:contacts.id || groups.id },202);
+    }
+    const chat = /^\/api\/chats\/([^/]+)$/.exec(path);
+    if (chat && method === 'PATCH') {
+      const b = shape(input,['forward']); if (!['default','on','off'].includes(b.forward as string)) fail('invalid_request',400);
+      const id = decodeURIComponent(chat[1]), row = (await chats()).find(c => c.id === id); if (!row) fail('not_found',404);
+      store.setConversation(id,b.forward as Chat['forward']); return json(res,{ ...row,forward:b.forward });
+    }
+    if (path === '/api/debug/invoke' && method === 'POST') {
+      const b = shape(input,['action','params','as_endpoint']); text(b.action,'action');
+      if (b.params !== undefined && !plain(b.params)) fail('invalid_request',400);
+      const identity = b.as_endpoint === undefined ? { kind:'panel' as const } : { kind:'endpoint' as const,endpointId:text(b.as_endpoint,'as_endpoint') };
+      if (identity.kind === 'endpoint') endpoint(identity.endpointId);
+      const started = Date.now();
+      const result = await recorder.run(() => options.dispatcher.invoke({ action:b.action,params:b.params ?? {} } as ActionRequest,identity));
+      return json(res,{ response:result.result,upstream:result.upstream,ms:Date.now()-started });
+    }
+    if (path.startsWith('/api/client/') && method === 'POST') {
+      if (path === '/api/client/login') {
+        const b = shape(input,['strategy']); if (b.strategy !== undefined && !['auto','saved-device','qr'].includes(b.strategy as string)) fail('invalid_request',400);
+        return json(res,await client.start(b.strategy as 'auto' | 'saved-device' | 'qr' | undefined),202);
+      }
+      if (path === '/api/client/login/refresh' || path === '/api/client/login/cancel') {
+        const b = shape(input,['attemptId']), id = text(b.attemptId,'attemptId');
+        return json(res,path.endsWith('refresh') ? await client.refresh(id) : await client.cancel(id),path.endsWith('refresh') ? 202 : 200);
+      }
+      shape(input,[]);
+      switch (path) {
+        case '/api/client/connect': await native.connect(); break;
+        case '/api/client/disconnect': await native.disconnect(); break;
+        case '/api/client/logout': await native.logoutLocal(); break;
+        case '/api/client/restart': await options.runtime.restart(); break;
+        case '/api/client/skip-to-latest': await options.runtime.skipToLatest(); break;
+        default: fail('not_found',404);
+      }
+      return json(res,await client.state(),path.endsWith('connect') && !path.endsWith('disconnect') || path.endsWith('restart') ? 202 : 200);
+    }
+    fail('not_found',404);
+  }
+  let mutation: Promise<void> = Promise.resolve();
+  const server = createServer((req,res) => {
+    res.setHeader('Cache-Control','no-store'); res.setHeader('X-Content-Type-Options','nosniff'); res.setHeader('X-Frame-Options','DENY'); res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    const run = () => route(req,res).then(async () => {
+      if (['POST','PATCH','DELETE'].includes(req.method ?? '') && res.statusCode < 400 && streams.stateSubscribers > 0 && !req.url?.startsWith('/api/session/')) {
+        const snapshot = await overview();
+        streams.state({ event: 'ready', data: snapshot });
+      }
+    }).catch((error: unknown) => {
+      if (res.headersSent) { res.end(); return; }
+      const known = error instanceof ConfigError || error instanceof ManagerError;
+      const nativeError = plain(error) ? error : error instanceof Error ? error as Error & { status?: unknown; code?: unknown } : {};
+      const nativeStatus = 'status' in nativeError && typeof nativeError.status === 'number' && nativeError.status >= 400 && nativeError.status <= 599 ? nativeError.status : 502;
+      const code = known ? error.code : error instanceof URIError || error instanceof SyntaxError ? 'invalid_request' : 'code' in nativeError && typeof nativeError.code === 'string' ? nativeError.code : 'upstream_failed';
+      json(res,{ error:{ code,wording:error instanceof ConfigError ? error.wording : code,...(error instanceof ConfigError && error.fields ? { fields:error.fields } : {}) } },known ? error.status : code === 'invalid_request' ? 400 : nativeStatus);
+    });
+    if (['GET','HEAD'].includes(req.method ?? '')) void run(); else { mutation = mutation.then(run,run).then(() => undefined); }
+  });
+  try {
+    await new Promise<void>((ok,reject) => { server.once('error',reject); server.listen(port,host,() => { server.off('error',reject); ok(); }); });
+  } catch (error) { auth.close(); storage.close(); throw error; }
+  const address = server.address(); if (address && typeof address === 'object') boundPort = address.port;
+  config.setDerivePublicBaseUrl(() => `${options.publicOrigin ?? `http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`}/media/`);
+  return { server, auth, client, streams, recorder, port:boundPort,
+    close:async () => { server.closeAllConnections(); await new Promise<void>((ok,reject) => server.close(e => e ? reject(e) : ok())); streams.close(); auth.close(); storage.close(); } };
+}

@@ -16,11 +16,13 @@ const COOKIE = 'wechat_manager_session';
 
 export class ManagerAuth {
   storage: ManagerStorage; now: () => number; secure: boolean;
+  idleMs: () => number; absoluteMs: () => number;
   sessions: Map<string, Session>; failures: Map<string, { count: number; until: number }>;
   record: { version: number; verifier: { salt: string; hash: string } | null };
   bootstrap?: string; bootstrapPath?: string | null;
-  constructor(storage: ManagerStorage, { bootstrapToken, now = Date.now, secure = false }: { bootstrapToken?: string; now?: () => number; secure?: boolean } = {}) {
+  constructor(storage: ManagerStorage, { bootstrapToken, now = Date.now, secure = false, idleMs = () => 1800000, absoluteMs = () => 86400000 }: { bootstrapToken?: string; now?: () => number; secure?: boolean; idleMs?: () => number; absoluteMs?: () => number } = {}) {
     this.storage = storage; this.now = now; this.secure = secure;
+    this.idleMs = idleMs; this.absoluteMs = absoluteMs;
     this.sessions = new Map(); this.failures = new Map();
     this.record = storage.read('auth.json', { version: 1, verifier: null });
     if (this.record.version !== 1 || (this.record.verifier !== null &&
@@ -37,7 +39,8 @@ export class ManagerAuth {
   }
   get initialized() { return this.record.verifier !== null; }
   cookie(value: string, clear = false) {
-    return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; ${this.secure ? 'Secure; ' : ''}Max-Age=${clear ? 0 : 86400}`;
+    const maxAgeSec = clear ? 0 : Math.max(60, Math.floor(this.absoluteMs() / 1000));
+    return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; ${this.secure ? 'Secure; ' : ''}Max-Age=${maxAgeSec}`;
   }
   session(req: IncomingMessage) {
     const raw = req.headers.cookie;
@@ -47,7 +50,7 @@ export class ManagerAuth {
     const token = values[0].slice(COOKIE.length + 1);
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const key = digest(token).toString('hex'), session = this.sessions.get(key), now = this.now();
-    if (!session || now - session.last > 1800000 || now - session.created > 86400000) {
+    if (!session || now - session.last > this.idleMs() || now - session.created > this.absoluteMs()) {
       this.sessions.delete(key); return null;
     }
     session.last = now;
@@ -58,8 +61,8 @@ export class ManagerAuth {
     if (!equal(req.headers['x-csrf-token'], session.csrf)) fail('csrf_rejected', 403);
   }
   create() {
-    const now = this.now();
-    for (const [key, value] of this.sessions) if (now - value.last > 1800000 || now - value.created > 86400000) this.sessions.delete(key);
+    const now = this.now(), idle = this.idleMs(), abs = this.absoluteMs();
+    for (const [key, value] of this.sessions) if (now - value.last > idle || now - value.created > abs) this.sessions.delete(key);
     if (this.sessions.size >= 32) this.sessions.delete(this.sessions.keys().next().value!);
     const token = random(), session = { csrf: random(), created: now, last: now };
     this.sessions.set(digest(token).toString('hex'), session);
@@ -120,6 +123,16 @@ export class ManagerAuth {
     this.storage.write('auth.json', { version: 1, verifier }); this.record = { version: 1, verifier };
     this.sessions.clear(); this.failures.delete(peer);
     return this.cookie('', true);
+  }
+  async setPassword(newPassword: unknown) {
+    const valid = this.password(newPassword);
+    const verifier = await this.hash(valid);
+    this.storage.write('auth.json', { version: 1, verifier });
+    this.record = { version: 1, verifier };
+    this.bootstrap = undefined; this.bootstrapPath = null;
+    const path = join(this.storage.directory, 'bootstrap-token');
+    if (readPrivate(path, 4096)) unlinkSync(path);
+    this.sessions.clear();
   }
   close() { this.sessions.clear(); this.bootstrap = undefined; }
 }
