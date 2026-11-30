@@ -129,6 +129,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     const mediaConfig = structuredClone(effective.media);
     mediaConfig.proxy.publicBaseUrl = mediaConfig.proxy.publicBaseUrl.replace(/\/media\/?$/, "");
     const media = new MediaService(traced, mediaConfig, undefined, Buffer.from(readPrivate(mediaKeyPath)!.toString('utf8'), 'hex'));
+    // Design: browser uploads are staged in the data dir and are always allowed as file:// sources.
+    media.alwaysAllowedDirs = [join(root, 'debug-uploads')];
     const actions = new OneBotDispatcher({ native: traced, store, binding, media,
       endpoint: id => effective.endpoints.find(ep => ep.id === id)!, panelEndpoint: panelEndpoint(), sendTimeoutMs: upstream.sendTimeoutMs, requestTimeoutMs: upstream.requestTimeoutMs });
     const dispatcher: ActionDispatcher = { async invoke(request, identity) {
@@ -315,7 +317,11 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       runtime: { state, restart, skipToLatest: async () => { await intake!.skipToLatest(); },
         refresh: refreshIdentity,
         syncing: () => nativeAccount?.authenticated === true && nativeAccount.contactSyncReady === false,
-        refreshAvatar: (id, roomId) => client.resource(`avatars/${encodeURIComponent(id)}/refresh`, { method: 'POST', body: roomId ? { roomId } : {} }),
+        // Resolves when the upstream refresh operation has finished (polled, bounded to ~10 s).
+        refreshAvatar: async (id, roomId) => {
+          let op = await client.resource(`avatars/${encodeURIComponent(id)}/refresh`, { method: 'POST', body: roomId ? { roomId } : {} }) as { id?: string; state?: string };
+          for (let i = 0; i < 40 && op.id && ['queued', 'running', 'pending'].includes(op.state ?? ''); i++) { await new Promise(r => setTimeout(r, 250)); op = await native.operation(op.id); }
+        },
         avatar: async id => {
           const bytes = await client.resource(`avatars/${encodeURIComponent(id ?? binding.ownUsername)}`, { binary: true }) as Uint8Array;
           const buffer = Buffer.from(bytes); const contentType = buffer[0] === 137 ? 'image/png' : buffer[0] === 255 ? 'image/jpeg' : buffer[0] === 71 ? 'image/gif' : 'image/webp';

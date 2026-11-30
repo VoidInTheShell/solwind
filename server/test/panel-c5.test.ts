@@ -82,7 +82,8 @@ test('avatar route: cached image with ETag/304, misses fall back with one upstre
   assert.match(miss.headers.get('cache-control')!, /max-age=60/);
   await get(`/api/avatars/wxid_fixture_missing?room=${room}`);
   assert.deepEqual(refreshes, [['wxid_fixture_missing', fixtureGroupId]], 'one upstream refresh with group context');
-  assert.equal(loads.filter(id => id === 'wxid_fixture_missing').length, 1, 'miss is remembered briefly');
+  // Miss → one refresh → one reload; the miss after the refresh is remembered briefly.
+  assert.equal(loads.filter(id => id === 'wxid_fixture_missing').length, 2, 'miss is remembered briefly');
 });
 
 async function composed(t: test.TestContext, extra: Record<string, unknown> = {}) {

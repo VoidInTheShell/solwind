@@ -17,6 +17,8 @@ export interface FakeOptions {
   accountExists?: boolean;
   dataDir?: string;
   nativeLogin?: boolean;
+  /** How long an avatar refresh operation runs before it succeeds (default 20 ms). */
+  avatarRefreshMs?: number;
 }
 export interface RequestRecord {
   method: string;
@@ -45,6 +47,9 @@ export interface Seed {
   messages?: JsonObject[];
   contactRequests?: JsonObject[];
   media?: (JsonObject & { bytes?: string; encoding?: BufferEncoding })[];
+  /** `cached`: GET /avatars/{id} serves a PNG. `refreshable`: 404 media_not_cached until a
+   * POST /avatars/{id}/refresh operation succeeds (after `avatarRefreshMs`), like a group member. */
+  avatars?: Record<string, 'cached' | 'refreshable'>;
 }
 class HttpError extends Error {
   status: number;
@@ -74,6 +79,7 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
   const requests: RequestRecord[] = [];
   const contacts = new Map<string, JsonObject>(), groups = new Map<string, JsonObject>(), members = new Map<string, Map<string, JsonObject>>();
   const messages = new Map<string, JsonObject>(), contactRequests = new Map<string, JsonObject>();
+  const avatars = new Map<string, 'cached' | 'refreshable'>();
   const sends = new Map<string, JsonObject>(), jobs = new Map<string, JsonObject>(), operations = new Map<string, JsonObject>();
   const assets = new Map<string, JsonObject>(), bytes = new Map<string, Buffer>(), uploads = new Map<string, JsonObject>();
   const acks = new Map<string, string>(), events: JsonObject[] = [], streams = new Map<ServerResponse, bigint>();
@@ -177,6 +183,7 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
       for (const input of items) { const row = member(copy(input)); check(row, 'NativeGroupMember'); map.set(row.id, row); }
     }
     for (const input of v.media ?? []) seedMedia(input);
+    for (const [id, state] of Object.entries(v.avatars ?? {})) avatars.set(id, state);
   };
   const commitMessage = (input: JsonObject, origin = 'live') => {
     seed({ messages: [input] }); const m = get(messages, input.id);
@@ -330,6 +337,15 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
     if (get(messages, messageId).recall) fail(410, 'message_recalled');
     return [...assets.values()].filter(a => a.messageId === messageId);
   };
+  r('GET', '/avatars/{id}', 'media', c => {
+    if (avatars.get(c.p.id) !== 'cached') fail(404, 'media_not_cached');
+    c.res.writeHead(200, { 'content-type': 'image/png' }); c.res.end(fixturePng);
+  });
+  r('POST', '/avatars/{id}/refresh', 'media', c => {
+    const op = operation('avatar_refresh', () => { if (avatars.get(c.p.id) === 'refreshable') avatars.set(c.p.id, 'cached'); });
+    schedule(options.avatarRefreshMs ?? 20, () => { op.state = 'running'; driveOperation(op.id, 'succeeded', { representation: 'advertised_small' }); });
+    return op;
+  }, 202);
   r('GET', '/messages/{id}/media', 'media', c => ({ items: messageAssets(c.p.id) }));
   r('POST', '/messages/{id}/media-transfers', 'media', c => {
     check(c.body, 'MediaTransferRequest');

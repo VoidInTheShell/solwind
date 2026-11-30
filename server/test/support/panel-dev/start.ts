@@ -8,6 +8,10 @@
 // Type a scenario on stdin to drive upstream-derived state (see HELP below).
 // Throttled latency: SOLWIND_PANEL_DELAY_MS=800 (or `delay 800` on stdin) holds every API
 // request except the SSE streams that long before forwarding it to the panel.
+// Realistic chat load (C8 flash reproduction): SOLWIND_PANEL_REALISTIC=1 adds a busy group with 24
+// members and 240 messages, gives every id an avatar (none 404) and serves avatars after
+// SOLWIND_PANEL_AVATAR_DELAY_MS (default 120 ms) the first time; `members` on stdin re-arms
+// member avatars as not cached upstream (refresh → available) to exercise the refresh queue.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +30,8 @@ import { toSendDtos } from '../../../src/panel/dto-mapper.ts';
 
 const port = Number(process.env.SOLWIND_PANEL_PORT ?? 5181);
 let delayMs = Number(process.env.SOLWIND_PANEL_DELAY_MS ?? 0);
+const realistic = process.env.SOLWIND_PANEL_REALISTIC === '1';
+const avatarDelayMs = Number(process.env.SOLWIND_PANEL_AVATAR_DELAY_MS ?? 120);
 const bootstrapToken = 'fixture_bootstrap_token_dev';
 const dir = mkdtempSync(join(tmpdir(), 'solwind-panel-dev-'));
 const now = () => new Date().toISOString();
@@ -101,6 +107,16 @@ const senders = new Map<number, string>();
 add({ id: 'msg_fixture_out_bot', at: ago(3), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: '这是 MaiBot 经 OneBot 端点发出的示例回复', deliveries: [] });
 add({ id: 'msg_fixture_out_panel', at: ago(2), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: '这是面板调试页发出的示例消息', deliveries: [] });
 senders.set(numOf('msg_fixture_out_bot'), 'fixture'); senders.set(numOf('msg_fixture_out_panel'), 'panel');
+// Realistic load: a busy group whose 24 members all have avatars.
+const busy = { id: '1000000003@chatroom', name: '示例大群', kind: 'T02', peer: 'P04' };
+if (realistic) {
+  threads.splice(3, 0, { id: busy.id, peerId: busy.id, displayName: busy.name, kind: 'group', classification: null, lastMessage: { createdAt: now() } });
+  for (let i = 0; i < 240; i++) {
+    const n = i * 7 % 24;
+    add({ id: `msg_fixture_busy_${String(i).padStart(3, '0')}`, at: ago(240 - i), kind: 'M01', thread: thread(busy), sender: { id: `wxid_fixture_busy${String(n).padStart(2, '0')}`, num: numOf(`wxid_fixture_busy${String(n).padStart(2, '0')}`), name: `群成员 ${n + 1}`, peer: 'P01' }, direction: 'incoming',
+      body: i % 5 ? `第 ${i + 1} 条：${'这是一段比较长的群聊消息，'.repeat(1 + i % 4)}` : `短消息 ${i + 1}` });
+  }
+}
 let liveSeq = 0;
 // Retained OneBot payloads: only some messages still have one (others: outbox already settled/cleaned).
 const events = new Map<string, OneBotEvent>();
@@ -166,6 +182,13 @@ const native = traceNativePort({
   members: async (id: string) => ({ items: Array.from({ length: id === '1000000001@chatroom' ? 37 : 5 }, (_, i) => ({ username: `wxid_fixture_member${i}` })), nextCursor: null }),
   operation: async (id: string) => syncOperation(id),
   message: async (id: string) => { const m = messages.find((x) => x.id === id); return m ? { body: m.body, recall: m.kind === 'M21' } : undefined; },
+  // Upstream history stands in for the projection rows (newest first, offset cursor); the panel
+  // overlays the projection row for every id, so only identity fields are needed here.
+  history: async (threadId: string, q?: { cursor?: string | null; limit?: number | null }) => {
+    const rows = messages.filter((m) => m.thread.id === threadId).sort((a, b) => b.at.localeCompare(a.at));
+    const offset = Number(q?.cursor ?? 0), limit = q?.limit ?? 50;
+    return { items: rows.slice(offset, offset + limit).map((m) => ({ id: m.id, accountId: 'fixture', threadId, createdAt: m.at, recall: m.kind === 'M21' ? { observedAt: m.at } : null })), nextCursor: offset + limit < rows.length ? String(offset + limit) : null };
+  },
 } as unknown as NativePort, recorder);
 
 const config = new ConfigStore({ dataDir: dir });
@@ -173,8 +196,9 @@ await config.createEndpoint({ 'endpoints[].id': 'fixture', 'endpoints[].name': '
 
 /** Synthetic avatar: a solid 8×8 PNG whose colour derives from the id. Ids ending in an odd digit
  * have no cached avatar (404 → initials), like an upstream contact whose picture was never fetched. */
+const refreshable = new Set<string>();
 function avatarPng(id: string) {
-  if (/[13579]$/.test(id)) throw Object.assign(new Error('not cached'), { status: 404 });
+  if (refreshable.has(id) || (!realistic && /[13579]$/.test(id))) throw Object.assign(new Error('not cached'), { status: 404 });
   const h = [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
   const chunk = (type: string, data: Buffer) => { const body = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4); return out; };
   const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(8, 0); ihdr.writeUInt32BE(8, 4); ihdr[8] = 8; ihdr[9] = 2;
@@ -199,6 +223,7 @@ const panel = await startPanel({
   webRoot: fileURLToPath(new URL('../../../../web/dist/', import.meta.url)),
   dispatcher: { invoke: async (req) => { await native.account(); return { status: 'ok', retcode: 0, data: { action: req.action, fixture: true }, message: '', wording: '', echo: null }; } },
   store: {
+    message: (_account: string, id: string) => ({ account_id: 'fixture', native: id, num: numOf(id), thread_id: '', server_id: null, first_seen: now(), expires_at: '' }),
     peer: (kind, id) => ({ kind, native: id, num: 1000000000 + [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 1000000000, 7), first_seen: now() }),
     endpointLogs: () => ({ items: [], total: 0 }),
     sendIntents: (q: { endpointId?: string }) => { const items = intentRows().filter((r) => !q.endpointId || r.endpoint_id === q.endpointId); return { items, total: items.length }; },
@@ -213,8 +238,9 @@ const panel = await startPanel({
     state: async () => structuredClone(state),
     restart: async () => { setDaemon({ kind: 'starting' }); setTimeout(() => setDaemon({ kind: 'ready' }), 2000); },
     skipToLatest: async () => { if (state.account) state.account.pipeline = 'running'; publish(); },
-    avatar: async (id) => ({ bytes: avatarPng(id ?? 'wxid_fixture_self'), contentType: 'image/png' }),
-    refreshAvatar: async (id, room) => { console.log(`avatar refresh requested: ${id}${room ? ` (room ${room})` : ''}`); },
+    avatar: async (id) => { if (realistic) await new Promise((r) => setTimeout(r, avatarDelayMs)); return { bytes: avatarPng(id ?? 'wxid_fixture_self'), contentType: 'image/png' }; },
+    // Like the real daemon: the refresh operation succeeds after a moment and the picture is then cached.
+    refreshAvatar: async (id, room) => { console.log(`avatar refresh requested: ${id}${room ? ` (room ${room})` : ''}`); await new Promise((r) => setTimeout(r, 1500)); refreshable.delete(id); },
     syncing: () => syncing,
   },
   metrics, needsReview: () => needsReviewSends(),
@@ -268,7 +294,7 @@ function loginStep(next: string, result: Record<string, unknown> = op.result) {
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
   login-starting | scan | approve | login-ok | synced | expire | login-fail | slow-qr
-  trend-empty | cursor-expired | review | message | message-a | outbound | delivered | recall | log-off | sync-fail | log | activity
+  trend-empty | cursor-expired | review | message | message-a | message-busy | outbound | delivered | recall | log-off | sync-fail | members | log | activity
   delay <ms> (API latency, 0 = off) | help`;
 const scenarios: Record<string, () => void> = {
   online: () => { setDaemon({ kind: 'ready' }); setSession({ kind: 'online' }); },
@@ -296,11 +322,13 @@ const scenarios: Record<string, () => void> = {
   'cursor-expired': () => { if (state.account) state.account.pipeline = 'cursor_expired'; publish(); },
   review: () => { const key = `k-review-${Date.now()}`; intent(key, 0, 'needs_review', 0, { failure_detail: '提交后连接中断，结果未知。' }); const s = needsReviewSends().find((x) => x.id.endsWith(key)); if (s) panel.streams.state({ event: 'send', data: s }); publish(); },
   message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message (pushed)'); },
+  'message-busy': () => { liveSeq++; const n = liveSeq % 24; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(busy), sender: { id: `wxid_fixture_busy${String(n).padStart(2, '0')}`, num: numOf(`wxid_fixture_busy${String(n).padStart(2, '0')}`), name: `群成员 ${n + 1}`, peer: 'P01' }, direction: 'incoming', body: `大群的新消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message to 示例大群 (pushed)'); },
   'message-a': () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: `示例好友 A 的新消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message to 示例好友 A (pushed)'); },
   outbound: () => { liveSeq++; const id = `msg_fixture_live_out${liveSeq}`; add({ id, at: now(), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: `MaiBot 的实时回复 ${liveSeq}`, deliveries: [] }); senders.set(numOf(id), 'fixture'); panel.publishMessage(messages[messages.length - 1]); console.log(`added ${id} from endpoint MaiBot (pushed)`); },
   delivered: () => { const m = messages.findLast((x) => x.deliveries.some((d) => d.state === 'pending')); if (!m) return void console.log('no pending delivery'); m.deliveries = m.deliveries.map((d) => ({ ...d, state: 'delivered' })); panel.publishMessage(m); console.log(`${m.id} delivered (pushed)`); },
   recall: () => { const m = messages.findLast((x) => x.id.startsWith('msg_fixture_live') && x.kind !== 'M21'); if (!m) return void console.log('no live message to recall'); m.kind = 'M21'; m.recalledBy = m.sender?.id; panel.publishMessage(m); console.log(`recalled ${m.id} (pushed)`); },
   'log-off': () => void config.patchGlobal(config.snapshot().revision, { 'messageLog.enabled': false }).then(() => console.log('messageLog.enabled=false')),
+  members: () => { for (let i = 0; i < 24; i++) refreshable.add(`wxid_fixture_busy${String(i).padStart(2, '0')}`); console.log('busy-group member avatars: not cached upstream until refreshed (restart the panel API to drop its cache)'); },
   'sync-fail': () => { syncFails = !syncFails; console.log(`next group sync fails: ${syncFails}`); },
   log: () => panel.streams.log({ at: now(), level: 'warn', source: 'manager', text: 'fixture: manual log line' }),
   activity: () => panel.streams.activity({ at: now(), kind: 'action', endpoint: 'fixture', label: 'get_status', summary: 'fixture 调用 get_status', ok: true, ms: 3, payload: { params: {}, response: { status: 'ok', retcode: 0 } } }),

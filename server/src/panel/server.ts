@@ -9,6 +9,7 @@ import type { NativePort } from '../contract/native.ts';
 import type { ActionDispatcher, PanelStorePort, StorePort } from '../contract/store.ts';
 import type { Chat, Endpoint, Metrics, Overview, LogLine, Page, PageQuery, EndpointKey, GlobalKey, ValuePatch, Message, Send } from '../contract/panel-api.ts';
 import { messageDeliveries, projectMedia } from './messages.ts';
+import { PanelHistory, messageFilter } from './history.ts';
 import type { SendStatusResult } from '../contract/onebot.ts';
 import type { ActionRequest } from '../contract/onebot.ts';
 import { ManagerStorage, ManagerError, plain, shape, fail } from '../runtime/private-files.ts';
@@ -25,7 +26,7 @@ import { streamDebugUpload } from './multipart.ts';
 
 export interface PanelOptions {
   dataDir: string; config: ConfigStore; native: NativePort; dispatcher: ActionDispatcher;
-  store: PanelStorePort & Pick<StorePort, 'peer'>; runtime: ClientRuntime;
+  store: PanelStorePort & Pick<StorePort, 'peer' | 'message'>; runtime: ClientRuntime;
   metrics: () => Metrics | Promise<Metrics>;
   needsReview: () => Overview['needsReview'] | Promise<Overview['needsReview']>;
   messageRows?: () => Message[];
@@ -125,7 +126,8 @@ export async function startPanel(options: PanelOptions) {
         const own = group ? (await native.account().catch(() => undefined))?.ownUsername : undefined;
         const myRole = own && group?.ownerId === own ? 'owner' : own && group?.administratorIds?.includes(own) ? 'admin' : group?.isInGroup === true && group.ownerId !== null && group.administratorIds !== null ? 'member' : undefined;
         rows.push({ ...(members === undefined ? {}:{members}),...(myRole ? {myRole}:{}),
-          ...(latest ? {lastMessage:{at:latest.at,...(latest.sender ? {sender:latest.sender.name}:{}),text:(latest.body || (latest.media?.kind ? `[${latest.media.kind}]` : '')).slice(0,120)}}:{}), id: item.id, num, name: item.displayName ?? item.peerId, ...classification, lastAt: item.lastMessage?.createdAt ?? latest?.at ?? override?.last_inbound_at ?? '', in24h: in24h || (override?.last_inbound_at && Date.parse(override.last_inbound_at) > Date.now()-86400000 ? 1 : 0), forward: override?.forward ?? 'default' });
+          ...(latest ? {lastMessage:{at:latest.at,...(latest.sender ? {sender:latest.sender.name}:{}),text:(latest.body || (latest.media?.kind ? `[${latest.media.kind}]` : '')).slice(0,120)}}
+            : item.lastMessage?.createdAt ? {lastMessage:{at:item.lastMessage.createdAt,...(item.lastMessage.senderName ? {sender:item.lastMessage.senderName}:{}),text:config.getGlobal('messageLog.includeBody') ? item.lastMessage.text.slice(0,120) : ''}} : {}), id: item.id, num, name: item.displayName ?? item.peerId, ...classification, lastAt: item.lastMessage?.createdAt ?? latest?.at ?? override?.last_inbound_at ?? '', in24h: in24h || (override?.last_inbound_at && Date.parse(override.last_inbound_at) > Date.now()-86400000 ? 1 : 0), forward: override?.forward ?? 'default' });
       }
       cursor = page.nextCursor;
     } while (cursor);
@@ -157,7 +159,10 @@ export async function startPanel(options: PanelOptions) {
       return messageDeliveries(config.getGlobal('messageLog.includeBody') ? row : {...row,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store);
     });
   };
-  const messages = () => config.getGlobal('messageLog.enabled') ? panelRows(options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId'))) : [];
+  const projection = () => options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId'));
+  const messages = () => config.getGlobal('messageLog.enabled') ? panelRows(projection()) : [];
+  const history = new PanelHistory({ native, store, projection, decorate: panelRows, accountId: () => config.getGlobal('upstream.accountId'),
+    includeBody: () => config.getGlobal('messageLog.includeBody'), maxEntries: () => config.getGlobal('messageLog.maxEntries') });
   const avatars = new AvatarCache({ load: native => options.runtime.avatar(native),
     refresh: options.runtime.refreshAvatar ? (native,room) => options.runtime.refreshAvatar!(native,room) : undefined });
   /** Called by the runtime after a projection is recorded or updated and its outbox rows are committed. */
@@ -216,16 +221,17 @@ export async function startPanel(options: PanelOptions) {
     if (method === 'GET') {
       if (path === '/api/messages') {
         const q = pageQuery(u), p = u.searchParams;
-        const rows = messages().filter(m => (!p.get('thread') || m.thread.id === p.get('thread')) && (!p.get('kind') || m.kind === p.get('kind'))
-          && (!p.get('direction') || m.direction === p.get('direction'))
-          && (!p.get('category') || (m.kind === 'M99' ? 'unsupported' : ['M12','M17','M18','M19','M20','M21'].includes(m.kind) ? 'system' : 'chat') === p.get('category'))
-          && ((!p.get('endpoint') && !p.get('delivery')) || m.deliveries.some(d => (!p.get('endpoint') || d.endpoint === p.get('endpoint')) && (!p.get('delivery') || d.state === p.get('delivery'))))
-          && (!q.q || [m.id,m.num,m.body,m.thread.id,m.thread.name,m.sender?.name].some(v => String(v ?? '').toLowerCase().includes(q.q!.toLowerCase()))));
-        return json(res,paginate(rows,{...q,q:''}));
+        if (!config.getGlobal('messageLog.enabled')) return json(res,paginate([],{...q,q:''}));
+        // One conversation: GET /api/chats/:id/messages pages its upstream history. Without a thread
+        // this is "全部消息": the projection merged with recent upstream history (survives restarts).
+        const rows = p.get('thread') ? messages() : await history.all();
+        return json(res,paginate(rows.filter(messageFilter(p)),{...q,q:''}));
       }
+      const chatHistory = /^\/api\/chats\/([^/]+)\/messages$/.exec(path);
+      if (chatHistory) return json(res,config.getGlobal('messageLog.enabled') ? await history.page(decodeURIComponent(chatHistory[1]),u.searchParams) : {items:[],nextCursor:null});
       const msg = /^\/api\/messages\/([^/]+)$/.exec(path);
       if (msg) {
-        const id = decodeURIComponent(msg[1]), m = messages().find(m => m.id === id); if (!m) fail('not_found',404);
+        const id = decodeURIComponent(msg[1]), m = messages().find(m => m.id === id) ?? (config.getGlobal('messageLog.enabled') ? await history.one(id) : undefined); if (!m) fail('not_found',404);
         const fresh = await native.message(id).catch(() => undefined);
         if (fresh) { m.body = config.getGlobal('messageLog.includeBody') ? fresh.body ?? '' : ''; if (fresh.recall) m.kind = 'M21'; const media = projectMedia(fresh); if (media) m.media = {...media,...(options.mediaLink ? {url:options.mediaLink(id,media.kind)}:{})}; }
         return json(res,{message:m,onebot:config.getGlobal('messageLog.includeBody') ? store.panelMessageEvent(config.getGlobal('upstream.accountId'),id,u.searchParams.get('endpoint') ?? undefined):null});
@@ -269,6 +275,8 @@ export async function startPanel(options: PanelOptions) {
       if (avatar) {
         const room = u.searchParams.get('room') || undefined;
         const hit = await avatars.get(decodeURIComponent(avatar[1]),room);
+        // Still being fetched upstream: not cacheable, the panel asks again shortly.
+        if (hit === 'refreshing') { res.setHeader('Cache-Control','no-store'); res.setHeader('Retry-After','2'); fail('avatar_refreshing',404); }
         if (!hit) { res.setHeader('Cache-Control',`private, max-age=${avatars.missTtlMs/1000}`); fail('avatar_unavailable',404); }
         const headers = { 'Cache-Control':`private, max-age=${avatars.ttlMs/1000}`, ETag:hit.etag };
         if (req.headers['if-none-match'] === hit.etag) { res.writeHead(304,headers); return res.end(); }

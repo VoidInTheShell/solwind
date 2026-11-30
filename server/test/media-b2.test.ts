@@ -154,3 +154,21 @@ test('fresh file URLs need only file_id, capabilities follow native, permanent m
     assert.equal(result.status, 'failed'); assert.notEqual(result.retcode, 1504); assert.equal(posts, 1);
   }
 });
+
+test('file sources: missing configured dirs are skipped and gateway upload dirs are always allowed', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'media-allow-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const uploads = join(dir, 'debug-uploads');
+  await (await import('node:fs/promises')).mkdir(uploads);
+  const file = join(uploads, 'fixture.jpg');
+  await writeFile(file, Buffer.from([1, 2, 3]));
+  const config = structuredClone(defaultMediaConfig);
+  config.fileUri.allowedDirs = [join(dir, 'missing')];
+  // Missing directory: not an error, the file is simply outside the (empty) allow list.
+  await assert.rejects(loadSource(pathToFileURL(file).href, config, 0, AbortSignal.timeout(1000)), /outside the allowed/);
+  config.fileUri.allowedDirs = [join(dir, 'missing'), uploads];
+  assert.equal((await loadSource(pathToFileURL(file).href, config, 0, AbortSignal.timeout(1000))).file.length, 3);
+  const service = new MediaService({} as never, structuredClone(defaultMediaConfig));
+  service.alwaysAllowedDirs = [uploads];
+  assert.deepEqual(service.alwaysAllowedDirs, [uploads]);
+});

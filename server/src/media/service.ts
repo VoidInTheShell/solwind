@@ -18,6 +18,8 @@ interface Token { ref: Reference; expires: number }
 export class MediaService {
   readonly native: NativePort; readonly config: GatewayConfig['media'];
   readonly tokenKey: Buffer;
+  /** Gateway-private directories that are always readable as file:// sources (e.g. the panel's debug uploads). */
+  alwaysAllowedDirs: string[] = [];
   readonly encode: typeof transcode;
   constructor(native: NativePort, config = structuredClone(defaultMediaConfig), encode = transcode, tokenKey = randomBytes(32)) { this.tokenKey = tokenKey; this.native = native; this.config = config; this.encode = encode; }
   fileId(ref: Reference): string { return `swmedia:${Buffer.from(JSON.stringify(ref)).toString('base64url')}`; }
@@ -111,7 +113,8 @@ export class MediaService {
     const kind = segment.type === 'record' ? 'voice' : segment.type as 'image' | 'video' | 'file';
     const caps = await this.native.capabilities();
     const limits = [this.config.upload.maxBytes, caps.mediaUploadMaxBytes, caps.mediaSendMaxBytes[kind]].filter((n): n is number => typeof n === 'number' && n > 0);
-    const source = await loadSource(data.file, this.config, limits.length ? Math.min(...limits) : 0, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+    const config = { ...this.config, fileUri: { ...this.config.fileUri, allowedDirs: [...this.config.fileUri.allowedDirs, ...this.alwaysAllowedDirs] } };
+    const source = await loadSource(data.file, config, limits.length ? Math.min(...limits) : 0, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
     const upload = await this.retry(() => this.native.upload(source), deadline);
     return { kind, sourceId: upload.id, threadId, ...(segment.type === 'image' ? { imageQuality: data.image_quality } : {}) };
   }

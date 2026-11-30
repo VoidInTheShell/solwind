@@ -28,7 +28,8 @@ export async function loadSource(source: string, config: GatewayConfig['media'],
   }
   if (source.startsWith('file://')) {
     const path = await realpath(fileURLToPath(source));
-    const dirs = await Promise.all(config.fileUri.allowedDirs.map(dir => realpath(dir)));
+    // A configured directory that doesn't exist (yet) is skipped, not an error for every file.
+    const dirs = (await Promise.all(config.fileUri.allowedDirs.map(dir => realpath(dir).catch(() => undefined)))).filter((dir): dir is string => dir !== undefined);
     if (!dirs.some(dir => { const rel = relative(dir, path); return rel === '' || rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel); })) invalid('File is outside the allowed directories.');
     check((await stat(path)).size);
     const file = await readFile(path, { signal }); check(file.length);

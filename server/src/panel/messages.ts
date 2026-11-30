@@ -1,4 +1,4 @@
-import type { NativeMessage } from '../contract/native.ts';
+import type { NativeContact, NativeGroup, NativeGroupMember, NativeMessage } from '../contract/native.ts';
 import type { Message, Delivery } from '../contract/panel-api.ts';
 import type { StorePort, PanelStorePort, PreparedInbound } from '../contract/store.ts';
 import { isMentioningSelf } from '../message/index.ts';
@@ -6,21 +6,34 @@ import { classifyPeerAndThread } from './dto-mapper.ts';
 
 const TYPES: Record<number,string> = { 1:'M01',3:'M02',34:'M03',42:'M04',43:'M05',47:'M06',48:'M07',10000:'M19',10002:'M20' };
 const APPS: Record<number,string> = { 1:'M08',3:'M09',4:'M09',5:'M09',6:'M10',8:'M11',17:'M12',19:'M13',40:'M14',51:'M15',57:'M16',74:'M17',87:'M18' };
+/** What the panel knows about a message besides the upstream row: who sent it and where. */
+export interface ProjectionContext {
+  contact?: NativeContact; group?: NativeGroup; member?: NativeGroupMember;
+  /** Overrides the name derived from group/contact (history rows resolve the thread separately). */
+  threadName?: string;
+  recalled?: boolean; recalledBy?: string; at?: string;
+}
 export function projectMessage(m: NativeMessage, store: Pick<StorePort,'peer'|'message'>, includeBody: boolean, prepared?: PreparedInbound, ownUsername = ''): Message {
+  const recall = prepared?.event.kind === 'message.recalled' ? prepared.event.data : undefined;
+  return projectNative(m, store, includeBody, { contact:prepared?.contact, group:prepared?.group, member:prepared?.member,
+    recalled:prepared?.event.kind === 'message.recalled', at:prepared?.event.createdAt,
+    ...(typeof recall?.operatorId === 'string' && recall.operatorId ? {recalledBy:recall.operatorId}:{}) }, ownUsername);
+}
+export function projectNative(m: NativeMessage, store: Pick<StorePort,'peer'|'message'>, includeBody: boolean, ctx: ProjectionContext = {}, ownUsername = ''): Message {
   const thread = classifyPeerAndThread(m.threadId), group = thread.kind === 'T02' || thread.kind === 'T03';
   const sender = m.senderId;
-  const senderName = prepared?.member?.roomDisplayName || prepared?.member?.displayName || prepared?.contact?.displayName || prepared?.contact?.nickname || prepared?.member?.nickname || sender;
+  const senderName = ctx.member?.roomDisplayName || ctx.member?.displayName || ctx.contact?.displayName || ctx.contact?.nickname || ctx.member?.nickname || sender;
   const media = projectMedia(m);
-  const recall = prepared?.event.kind === 'message.recalled' ? prepared.event.data : undefined;
-  const kind = m.recall || prepared?.event.kind === 'message.recalled' ? 'M21' : m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
+  const kind = m.recall || ctx.recalled ? 'M21' : m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
+  const threadName = ctx.threadName || ctx.group?.displayName || ctx.group?.name || (!group && ctx.contact?.username === m.threadId ? ctx.contact.displayName || ctx.contact.nickname : '') || m.threadId;
   return { id:m.id,num:store.message(m.accountId,m.id,{threadId:m.threadId,serverId:m.serverId}).num,
-    at:m.createdAt ?? prepared?.event.createdAt ?? '',kind,
-    thread:{id:m.threadId,num:store.peer(group ? 'group':'user',m.threadId).num,name:prepared?.group?.displayName || prepared?.group?.name || (!group && prepared?.contact?.username === m.threadId ? prepared.contact.displayName || prepared.contact.nickname : '') || m.threadId,...thread},
+    at:m.createdAt ?? ctx.at ?? '',kind,
+    thread:{id:m.threadId,num:store.peer(group ? 'group':'user',m.threadId).num,name:threadName,...thread},
     sender:sender ? {id:sender,num:store.peer('user',sender).num,name:senderName || sender,peer:classifyPeerAndThread(sender).peer}:null,
     direction:m.direction === 'incoming' || m.direction === 'outgoing' ? m.direction:null,
     ...(m.mentions.state === 'known' ? {mentionsSelf:isMentioningSelf(m,ownUsername)}:{}),
     ...(media ? {media}:{}),
-    ...(typeof recall?.operatorId === 'string' && recall.operatorId ? {recalledBy:recall.operatorId}:{}),
+    ...(ctx.recalledBy ? {recalledBy:ctx.recalledBy}:{}),
     ...(includeBody && m.quote ? {quote:{name:m.quote.senderName || m.quote.senderId || '',text:m.quote.embeddedText ?? ''}}:{}),
     ...(includeBody && m.type === 49 && [19,40].includes(m.appMessageType ?? 0) && m.body ? {forward:{title:m.body.split('\n')[0],lines:m.body.split('\n').slice(1)}}:{}),
     body:includeBody ? m.body ?? '' : '', deliveries:[],

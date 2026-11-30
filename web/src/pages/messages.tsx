@@ -10,7 +10,7 @@ import { CopyText, KV, LoadError, Loading, Mono, StateBadge, fmtNum, fmtTime } f
 import { MessageContent, recaller } from "@/components/message-content";
 import { Avatar } from "@/components/badges";
 import { FILTER_CATEGORY_LABEL, MESSAGE_KINDS, ROLE_LABEL, mediaPlaceholders, messageKind, peerKind, threadKind, type FilterCategory } from "@/lib/catalog";
-import type { Chat, ConfigSnapshot, Message, MessageQuery, OneBotEvent, Page } from "@/lib/types";
+import type { Chat, ConfigSnapshot, HistoryPage, Message, MessageQuery, OneBotEvent, Page } from "@/lib/types";
 import { api, seg, useQuery } from "@/lib/api";
 import { onStreamMessage, onStreamReady, useAccount, useEndpoints } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -235,6 +235,42 @@ function preview(l: NonNullable<Chat["lastMessage"]>) {
   return l.sender ? `${l.sender}：${text}` : text;
 }
 
+/**
+ * 会话列表的一行。放在组件外：定义在 ChatList 里时每次重渲染（点选会话、状态流推送账号/指标）
+ * 都是新的组件类型，整列重新挂载，头像先显示首字再换图——这就是切换时的闪。
+ */
+function ChatItem({ active, title, sub, time, badge, forward, count, avatar, onClick }: { active: boolean; title: string; sub: string; time?: string; badge?: string; forward?: Chat["forward"]; count?: number | null; avatar: { name: string; native?: string; self?: boolean }; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors",
+        active ? "bg-primary text-primary-foreground shadow-sm" : "hover:bg-accent",
+      )}
+    >
+      <Avatar name={avatar.name} native={avatar.native} self={avatar.self} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate text-sm font-semibold">{title}</span>
+          {badge && <span className={cn("shrink-0 rounded px-1 text-[10px]", active ? "bg-white/20" : "border text-muted-foreground")}>{badge}</span>}
+          {time && <span className={cn("ml-auto shrink-0 font-mono text-[11px] tabular", active ? "opacity-80" : "text-muted-foreground")}>{time}</span>}
+        </span>
+        <span className="mt-0.5 flex items-center gap-1.5">
+          <span className={cn("truncate text-xs", active ? "opacity-85" : "text-muted-foreground")}>{sub}</span>
+          {forward && (
+            <span
+              className={cn("ml-auto size-1.5 shrink-0 rounded-full", forward === "off" ? "bg-neutral" : "bg-ok", active && "ring-2 ring-white/60")}
+              title={forward === "off" ? "从不转发" : forward === "on" ? "总是转发" : "按端点策略"}
+            />
+          )}
+          {count != null && <span className={cn("shrink-0 text-[11px] tabular", active ? "opacity-80" : "text-muted-foreground", forward && "ml-0")}>{fmtNum(count)}</span>}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | null) => void; allTotal: number | null }) {
   const account = useAccount();
   const [q, setQ] = React.useState("");
@@ -247,38 +283,7 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
   const list = data.data?.items ?? [];
   const total = data.data?.total ?? 0;
   const self = account?.nickname || "本账号";
-  const Item = ({ id, title, sub, time, badge, forward, count, avatar, onClick }: { id: string; title: string; sub: string; time?: string; badge?: string; forward?: Chat["forward"]; count?: number | null; avatar: React.ReactNode; onClick: () => void }) => {
-    const active = id === cur;
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        className={cn(
-          "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors",
-          active ? "bg-primary text-primary-foreground shadow-sm" : "hover:bg-accent",
-        )}
-      >
-        {avatar}
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-semibold">{title}</span>
-            {badge && <span className={cn("shrink-0 rounded px-1 text-[10px]", active ? "bg-white/20" : "border text-muted-foreground")}>{badge}</span>}
-            {time && <span className={cn("ml-auto shrink-0 font-mono text-[11px] tabular", active ? "opacity-80" : "text-muted-foreground")}>{time}</span>}
-          </span>
-          <span className="mt-0.5 flex items-center gap-1.5">
-            <span className={cn("truncate text-xs", active ? "opacity-85" : "text-muted-foreground")}>{sub}</span>
-            {forward && (
-              <span
-                className={cn("ml-auto size-1.5 shrink-0 rounded-full", forward === "off" ? "bg-neutral" : "bg-ok", active && "ring-2 ring-white/60")}
-                title={forward === "off" ? "从不转发" : forward === "on" ? "总是转发" : "按端点策略"}
-              />
-            )}
-            {count != null && <span className={cn("shrink-0 text-[11px] tabular", active ? "opacity-80" : "text-muted-foreground", forward && "ml-0")}>{fmtNum(count)}</span>}
-          </span>
-        </span>
-      </button>
-    );
-  };
+  const pickAll = React.useCallback(() => onPick(null), [onPick]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-b p-3">
@@ -289,7 +294,7 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         <div className="px-1.5 pt-1 pb-2 text-xs font-medium text-muted-foreground">账号</div>
-        <Item id={ALL} title="全部消息" sub={`${self} 收发的所有消息`} avatar={<Avatar name={self} native={account?.wxid || undefined} self />} count={allTotal} onClick={() => onPick(null)} />
+        <ChatItem active={cur === ALL} title="全部消息" sub={`${self} 收发的所有消息`} avatar={{ name: self, native: account?.wxid || undefined, self: true }} count={allTotal} onClick={pickAll} />
         <div className="flex items-center justify-between px-1.5 pt-4 pb-2 text-xs font-medium text-muted-foreground">
           <span>会话</span>
           <span className="tabular">{data.data ? fmtNum(total) : ""}</span>
@@ -302,15 +307,15 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
           <div className="flex flex-col gap-0.5">
             {list.map((c) => (
               // 副标题：最后一条消息（“发送者：内容”）；没有记录或没有可显示的文字（撤回、正文不记录）时显示会话类型和数字号
-              <Item
+              <ChatItem
                 key={c.id}
-                id={c.id}
+                active={c.id === cur}
                 title={c.name}
                 sub={c.lastMessage?.text ? preview(c.lastMessage) : `${threadKind(c.kind).name} · ${c.num}`}
                 time={c.lastAt ? fmtTime(c.lastAt).slice(0, 5) : undefined}
                 badge={threadKind(c.kind).short}
                 forward={c.forward}
-                avatar={<Avatar name={c.name} native={c.id} />}
+                avatar={{ name: c.name, native: c.id }}
                 onClick={() => onPick(c)}
               />
             ))}
@@ -322,20 +327,21 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
   );
 }
 
-function SystemLine({ m, onOpen }: { m: Message; onOpen: () => void }) {
+const SystemLine = React.memo(function SystemLine({ m, onOpen }: { m: Message; onOpen: (m: Message) => void }) {
   const k = messageKind(m.kind);
   return (
     <div className="flex justify-center py-1">
-      <button type="button" onClick={onOpen} className="max-w-[85%] rounded-md bg-muted px-3 py-1.5 text-center text-xs text-muted-foreground hover:bg-accent">
+      <button type="button" onClick={() => onOpen(m)} className="max-w-[85%] rounded-md bg-muted px-3 py-1.5 text-center text-xs text-muted-foreground hover:bg-accent">
         <span className="mr-1.5 rounded border bg-background px-1 text-[10px]">{k.name}</span>
         {k.render === "recalled" ? (recaller(m) ? `“${recaller(m)}”撤回了一条消息` : "消息已撤回") : m.body}
         <span className="ml-2 font-mono tabular opacity-70">{fmtTime(m.at).slice(0, 5)}</span>
       </button>
     </div>
   );
-}
+});
 
-function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThread: boolean; showDelivery: boolean; onOpen: () => void }) {
+/** 气泡按 id 保持挂载；推送只换变了的那条（memo），头像不重建。 */
+const Bubble = React.memo(function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThread: boolean; showDelivery: boolean; onOpen: (m: Message) => void }) {
   const account = useAccount();
   const k = messageKind(m.kind);
   const mine = m.direction === "outgoing";
@@ -357,7 +363,7 @@ function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThrea
         </div>
         <button
           type="button"
-          onClick={onOpen}
+          onClick={() => onOpen(m)}
           className={cn(
             "w-fit max-w-full rounded-xl border px-3.5 py-2.5 text-left text-sm transition-shadow hover:shadow-md",
             mine ? "rounded-tr-sm border-primary/25 bg-primary/10" : "rounded-tl-sm bg-card",
@@ -374,7 +380,7 @@ function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThrea
       </div>
     </div>
   );
-}
+});
 
 function ToolButton({ label, active, onClick, children }: { label: string; active?: boolean; onClick?: () => void; children: React.ReactNode }) {
   return (
@@ -386,13 +392,29 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
   );
 }
 
-/** 一个会话（或“全部消息”）在某组筛选下已取到的消息；key 为该组筛选的 JSON。 */
+/**
+ * 一个会话（或“全部消息”）在某组筛选下已取到的消息；key 为该组筛选的 JSON。
+ * 会话的消息取自上游历史（GET /api/chats/:id/messages，游标翻页，没有总数）；
+ * “全部消息”仍按页取 GET /api/messages（有总数）。
+ */
 interface View {
   key: string;
   params: MessageQuery;
   rows: Message[];
-  total: number;
+  total: number | null;
   pages: number;
+  cursor: string | null;
+}
+const hasMore = (v: View) => (v.params.thread ? v.cursor !== null : v.total !== null && v.rows.length < v.total);
+/** 取一页：会话走上游历史（cursor 为空取最新一页），“全部消息”按页号。 */
+async function fetchView(params: MessageQuery, older?: View): Promise<{ items: Message[]; total: number | null; cursor: string | null }> {
+  const { thread, sort: _sort, order: _order, pageSize: _size, page: _page, ...filters } = params;
+  if (thread) {
+    const p = await api.get<HistoryPage>(`/api/chats/${seg(thread)}/messages`, { ...filters, limit: PAGE, cursor: older?.cursor ?? undefined } as Record<string, string | number | undefined>);
+    return { items: p.items, total: null, cursor: p.nextCursor };
+  }
+  const p = await api.get<Page<Message>>("/api/messages", { ...params, page: older ? older.pages + 1 : 1 } as Record<string, string | number | undefined>);
+  return { items: p.items, total: p.total, cursor: null };
 }
 /** 最近打开过的会话：切回时立即显示，后台再取最新一页（stale-while-revalidate）。 */
 type ViewCache = Map<string, View>;
@@ -419,7 +441,7 @@ function absorb(v: View, incoming: Message[]): View {
       delta--;
     }
   }
-  return { ...v, rows: [...map.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)), total: v.total + delta };
+  return { ...v, rows: [...map.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)), total: v.total === null ? null : v.total + delta };
 }
 /** 超过这个时间还没取到新会话的第一页，才把旧会话换成“加载中”。 */
 const SLOW_MS = 300;
@@ -485,7 +507,7 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
     [chat?.id, cat, kind, delivery, endpoint, direction, query],
   );
   const key = JSON.stringify(params);
-  const fetchPage = React.useCallback((page: number) => api.get<Page<Message>>("/api/messages", { ...params, page } as Record<string, string | number | undefined>), [params]);
+  const fetchFirst = React.useCallback(() => fetchView(params), [params]);
   // 当前条件的第一页还没到：屏幕上仍是上一个视图
   const loading = view?.key !== key;
 
@@ -524,13 +546,13 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
     const hit = cache.get(key);
     if (hit && viewRef.current?.key !== key) setView(hit, "bottom");
     const timer = hit ? undefined : setTimeout(() => alive && setSlow(true), SLOW_MS);
-    fetchPage(1)
+    fetchFirst()
       .then(
         (p) => {
           if (!alive) return;
           const cur = viewRef.current;
-          if (cur?.key === key) setView({ ...absorb(cur, p.items), total: p.total });
-          else setView(absorb({ key, params, rows: merge([], p.items), total: p.total, pages: 1 }, [...early.current.values()]), "bottom");
+          if (cur?.key === key) setView({ ...absorb(cur, p.items), total: p.total ?? cur.total });
+          else setView(absorb({ key, params, rows: merge([], p.items), total: p.total, pages: 1, cursor: p.cursor }, [...early.current.values()]), "bottom");
         },
         (e) => alive && setError(e),
       )
@@ -544,7 +566,7 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
     };
     // params 与 key 一一对应
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled, nonce, cache, setView, fetchPage]);
+  }, [key, enabled, nonce, cache, setView, fetchFirst]);
 
   // 实时：状态流推送新记录/更新的消息，立即并入；暂停时只冻结显示，进缓冲，继续时一次并入。
   const keyRef = React.useRef(key);
@@ -593,7 +615,7 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
   // 重取最新一页：手动刷新，以及状态流（重新）连上时补断线期间的消息
   const refetch = React.useCallback(
     (manual: boolean) =>
-      fetchPage(1).then(
+      fetchFirst().then(
         (p) => {
           const cur = viewRef.current;
           if (cur?.key !== keyRef.current) return; // 第一页还没到，由条件变化的那次请求负责
@@ -602,14 +624,14 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
           if (manual || liveRef.current) {
             flush();
             const next = viewRef.current ?? cur;
-            setView({ ...absorb(next, changed), total: p.total });
+            setView({ ...absorb(next, changed), total: p.total ?? next.total });
           } else receive(changed);
         },
         () => {
           /* 已有数据不清空 */
         },
       ),
-    [fetchPage, flush, receive, setView],
+    [fetchFirst, flush, receive, setView],
   );
   const ready = view !== null && !loading;
   React.useEffect(() => {
@@ -623,13 +645,13 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
     setOlder(true);
     const el = scroller.current;
     const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
-    fetchPage(cur.pages + 1)
+    fetchView(cur.params, cur)
       .then(
         (p) => {
           const now = viewRef.current;
           if (now?.key !== cur.key) return;
           scrollNext.current = { to: "keep", fromBottom };
-          setView({ ...now, rows: merge(now.rows, p.items), total: p.total, pages: now.pages + 1 }, "none");
+          setView({ ...now, rows: merge(now.rows, p.items), total: p.total ?? now.total, pages: now.pages + 1, cursor: p.cursor }, "none");
         },
         (e) => setError(e),
       )
@@ -765,7 +787,7 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
         ) : (
           // 新会话的第一页到之前继续显示旧视图，稍候才淡一些（快的切换看不出变化）
           <div className={cn(loading && "pointer-events-none opacity-60 transition-opacity delay-150")}>
-            {rows.length < view.total && (
+            {hasMore(view) && (
               <div className="flex justify-center pb-2">
                 <Button variant="outline" size="sm" disabled={older} onClick={loadOlder}>
                   {older && <Loader2 className="animate-spin" />}
@@ -780,9 +802,9 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
             )}
             {rows.map((m) =>
               messageKind(m.kind).category === "system" ? (
-                <SystemLine key={m.id} m={m} onOpen={() => setOpen(m)} />
+                <SystemLine key={m.id} m={m} onOpen={setOpen} />
               ) : (
-                <Bubble key={m.id} m={m} showThread={!view.params.thread} showDelivery={showDelivery} onOpen={() => setOpen(m)} />
+                <Bubble key={m.id} m={m} showThread={!view.params.thread} showDelivery={showDelivery} onOpen={setOpen} />
               ),
             )}
           </div>
@@ -792,7 +814,7 @@ function Conversation({ chat, policy, cache, onBack }: { chat: Chat | null; poli
       <footer className="flex items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
         <span>
           显示 {fmtNum(rows.length)}
-          {view && view.total > rows.length ? ` / ${fmtNum(view.total)}` : ""} 条{live ? " · 实时" : " · 已暂停"}
+          {view && view.total !== null && view.total > rows.length ? ` / ${fmtNum(view.total)}` : ""} 条{live ? " · 实时" : " · 已暂停"}
         </span>
         <span className="flex items-center gap-1">
           <SendIcon className="size-3.5" />

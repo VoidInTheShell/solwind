@@ -43,27 +43,46 @@ export function safeAvatar(bytes: Buffer, contentType: string | null | undefined
 }
 
 export interface CachedAvatar { bytes: Buffer; contentType: string; etag: string }
+/** `refreshing`: upstream is fetching the picture right now; ask again shortly. */
+export type AvatarLookup = CachedAvatar | 'refreshing' | null;
 interface AvatarCacheOptions {
   load: (native: string) => Promise<{ bytes: Uint8Array; contentType: string }>;
-  /** Asks upstream to fetch a missing avatar (group context for members); fire-and-forget. */
+  /** Asks upstream to fetch a missing avatar (group context for members) and resolves once that
+   * upstream operation has finished, whatever its outcome. */
   refresh?: (native: string, room?: string) => Promise<unknown>;
   maxEntries?: number; ttlMs?: number; missTtlMs?: number;
+  /** Upstream refreshes start at most once per interval (each one is a WeChat request). */
+  refreshIntervalMs?: number;
+  /** How long a request waits for the refresh it started before answering `refreshing`. */
+  refreshWaitMs?: number;
 }
-/** Bounded in-process avatar cache behind GET /api/avatars/:native. A miss (not cached upstream,
- * daemon down, unusable image) is remembered briefly and triggers one upstream refresh per id. */
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms).unref());
+
+/**
+ * Bounded in-process avatar cache behind GET /api/avatars/:native. A picture upstream has not cached
+ * (typically a group member) gets one upstream refresh per id, queued and rate-limited so a busy
+ * group does not fire a burst of WeChat requests; only ids the panel actually requests are refreshed.
+ * The request that started the refresh waits briefly for it; while it is still running the answer is
+ * `refreshing` and nothing is cached. A miss after the refresh is remembered for missTtlMs.
+ */
 export class AvatarCache {
   readonly ttlMs: number; readonly missTtlMs: number;
   #entries = new Map<string, { at: number; value: CachedAvatar | null }>();
-  #loading = new Map<string, Promise<CachedAvatar | null>>();
+  #loading = new Map<string, Promise<AvatarLookup>>();
+  #refreshing = new Map<string, Promise<void>>();
   #refreshed = new Set<string>();
-  #options: AvatarCacheOptions; #max: number;
+  #next = 0;
+  #options: AvatarCacheOptions; #max: number; #interval: number; #wait: number;
   constructor(options: AvatarCacheOptions) {
     this.#options = options; this.#max = options.maxEntries ?? 1000;
     this.ttlMs = options.ttlMs ?? 600_000; this.missTtlMs = options.missTtlMs ?? 60_000;
+    this.#interval = options.refreshIntervalMs ?? 500; this.#wait = options.refreshWaitMs ?? 3000;
   }
-  async get(native: string, room?: string): Promise<CachedAvatar | null> {
+  async get(native: string, room?: string): Promise<AvatarLookup> {
     const hit = this.#entries.get(native);
     if (hit && Date.now() - hit.at < (hit.value ? this.ttlMs : this.missTtlMs)) return hit.value;
+    const refreshing = this.#refreshing.get(native);
+    if (refreshing) return this.#settle(native, refreshing, false);
     let loading = this.#loading.get(native);
     if (!loading) {
       loading = this.#load(native, room).finally(() => this.#loading.delete(native));
@@ -71,21 +90,36 @@ export class AvatarCache {
     }
     return loading;
   }
-  async #load(native: string, room?: string): Promise<CachedAvatar | null> {
-    let value: CachedAvatar | null = null;
+  async #fetch(native: string): Promise<CachedAvatar | null> {
     try {
       const raw = await this.#options.load(native); // runtime.avatar already passed safeAvatar
       const bytes = Buffer.from(raw.bytes);
-      value = { bytes, contentType: raw.contentType, etag: `"${createHash('sha1').update(bytes).digest('base64url').slice(0, 16)}"` };
-    } catch {
-      if (this.#options.refresh && !this.#refreshed.has(native)) {
-        if (this.#refreshed.size >= this.#max * 4) this.#refreshed.clear();
-        this.#refreshed.add(native);
-        void this.#options.refresh(native, room).catch(() => {});
-      }
-    }
+      return { bytes, contentType: raw.contentType, etag: `"${createHash('sha1').update(bytes).digest('base64url').slice(0, 16)}"` };
+    } catch { return null; }
+  }
+  #store(native: string, value: CachedAvatar | null) {
     this.#entries.delete(native); this.#entries.set(native, { at: Date.now(), value });
     while (this.#entries.size > this.#max) this.#entries.delete(this.#entries.keys().next().value!);
-    return value;
+  }
+  async #load(native: string, room?: string): Promise<AvatarLookup> {
+    const value = await this.#fetch(native);
+    if (value || !this.#options.refresh || this.#refreshed.has(native)) { this.#store(native, value); return value; }
+    if (this.#refreshed.size >= this.#max * 4) this.#refreshed.clear();
+    this.#refreshed.add(native);
+    const start = Math.max(Date.now(), this.#next); this.#next = start + this.#interval;
+    const queued = start - Date.now();
+    const done = (async () => {
+      if (queued > 0) await sleep(queued);
+      await this.#options.refresh!(native, room).catch(() => {});
+      this.#store(native, await this.#fetch(native));
+    })().finally(() => this.#refreshing.delete(native));
+    this.#refreshing.set(native, done);
+    // Only the request whose refresh starts now holds its connection; queued ones answer at once.
+    return this.#settle(native, done, queued === 0);
+  }
+  async #settle(native: string, done: Promise<void>, wait: boolean): Promise<AvatarLookup> {
+    let finished = false;
+    if (wait) await Promise.race([done.then(() => { finished = true; }), sleep(this.#wait)]);
+    return finished ? this.#entries.get(native)?.value ?? null : 'refreshing';
   }
 }

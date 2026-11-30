@@ -305,6 +305,15 @@ export interface MessageQuery extends PageQuery {
   thread?: string; kind?: string; endpoint?: string; direction?: 'incoming' | 'outgoing';
   delivery?: Delivery['state']; category?: 'chat' | 'system' | 'unsupported';
 }
+/** GET /api/chats/:id/messages: one conversation's history from agent-wechat, newest first.
+ * `cursor` is the opaque `nextCursor` of the previous page; the MessageQuery filters apply to the
+ * converted rows (thread is the path id; page/pageSize/sort are not used). */
+export interface HistoryQuery extends Omit<MessageQuery, 'thread' | 'page' | 'pageSize' | 'sort' | 'order'> {
+  cursor?: string; limit?: number;
+}
+/** Rows carry the same overlay as GET /api/messages (deliveries, source, includeBody). A page can
+ * hold fewer than `limit` rows while `nextCursor` is non-null (filters, removed messages). */
+export interface HistoryPage { items: Message[]; nextCursor: string | null }
 export interface LogQuery extends PageQuery { level?: LogLine['level']; source?: LogLine['source']; after?: string }
 export interface EndpointLogQuery extends PageQuery { kind?: EndpointLog['kind']; result?: EndpointLog['result'] }
 export interface SendQuery extends PageQuery { state?: Send['state']; endpoint?: string }
@@ -349,7 +358,8 @@ export interface PanelRoutes {
   'GET /api/client/avatar': Route<{ native?: string }, never, BinaryResponse>;
   /** Cached avatar of any contact or group (own account included). Same-origin, panel cookie,
    * Cache-Control + ETag (If-None-Match → 304). `room` = group context for a member avatar.
-   * Not cached upstream yet → 404 avatar_unavailable (the panel falls back to initials). */
+   * 404 avatar_unavailable: no picture (the panel shows the initial). 404 avatar_refreshing: an
+   * upstream refresh is in flight; retry shortly. */
   'GET /api/avatars/:native': Route<{ room?: string }, never, BinaryResponse, 200 | 304>;
   'GET /api/endpoints': Route<None, never, Endpoint[]>;
   'GET /api/endpoints/:id': Route<None, never, EndpointEditor>;
@@ -365,6 +375,7 @@ export interface PanelRoutes {
   'GET /api/chats/sync/:id': Route<None, never, { state: 'running' | 'succeeded' | 'failed'; contacts: { state: string; code?: string }; groups: { state: string; code?: string } }>;
   'POST /api/chats/sync': Route<None, None, { operationId: string }, 202>;
   'GET /api/messages': Route<MessageQuery, never, Page<Message>>;
+  'GET /api/chats/:id/messages': Route<HistoryQuery, never, HistoryPage>;
   'GET /api/messages/:id': Route<{ endpoint?: string }, never, { message: Message; onebot: OneBotEvent | null }>;
   'GET /api/sends': Route<SendQuery, never, Page<Send>>;
   'GET /api/sends/:id': Route<None, never, { send: Send; status: SendStatusResult }>;

@@ -81,11 +81,12 @@ test('panel send routes reconcile uncertain 1504, review without resend, and def
   await runtime.config.patchGlobal(runtime.config.revision,{'messageLog.recordOutbound':false}); await runtime.config.apply();
   const outbound = fake.control.commitMessage({id:'fixture_outbound_hidden',threadId:fixturePeerId,direction:'outgoing'},'local_send');
   await runtime.intake.accept({cursor:'107',kind:'message.committed',createdAt:new Date().toISOString(),data:{messageId:outbound.data.messageId,origin:'local_send'}});
-  assert.equal((await (await request('/api/messages')).json()).total,0);
+  // 全部消息 also merges upstream history (C8); outbound rows stay hidden while recordOutbound is off.
+  assert.ok(((await (await request('/api/messages')).json()).items as {direction:string}[]).every(m => m.direction !== 'outgoing'));
   await runtime.config.patchGlobal(runtime.config.revision,{'messageLog.recordOutbound':true}); await runtime.config.apply();
   const visible = fake.control.commitMessage({id:'fixture_outbound_visible',threadId:fixturePeerId,direction:'outgoing'},'local_send');
   await runtime.intake.accept({cursor:'108',kind:'message.committed',createdAt:new Date().toISOString(),data:{messageId:visible.data.messageId,origin:'local_send'}});
-  assert.equal((await (await request('/api/messages?direction=outgoing')).json()).total,1);
+  assert.ok(((await (await request('/api/messages?direction=outgoing')).json()).items as {id:string}[]).some(m => m.id === 'fixture_outbound_visible'));
 });
 
 test('panel message projection persists a bounded disposable view across reopen', t => {

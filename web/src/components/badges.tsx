@@ -54,9 +54,28 @@ function hue(s: string) {
   return h;
 }
 
-/** 头像加载失败的 id 记一分钟（服务端同样记一分钟后再向上游取），期间直接显示首字。 */
+/**
+ * 本页面生命周期内已经显示过的头像地址。再次挂载（切换会话、列表重排）时直接显示图片，
+ * 不先显示首字再换图——浏览器缓存里已有这张图，首字那一帧就是“闪”。
+ */
+const avatarLoaded = new Set<string>();
+/** 头像取不到的地址记一分钟（服务端同样记一分钟后再向上游取），期间直接显示首字。 */
 const avatarMiss = new Map<string, number>();
 const AVATAR_RETRY_MS = 60_000;
+/** 上游正在拉取（群成员头像）时服务端答 avatar_refreshing：隔一会儿再取，有上限。 */
+const REFRESH_RETRY_MS = [2000, 3000, 5000, 8000, 13000];
+
+/** img 的 onError 看不到状态码：再取一次，区分“正在刷新”和“确实没有”。 */
+async function refreshing(src: string) {
+  try {
+    const r = await fetch(src, { credentials: "same-origin" });
+    if (r.ok) return false;
+    const body = (await r.json().catch(() => null)) as { error?: { code?: string } } | null;
+    return body?.error?.code === "avatar_refreshing";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * 头像：有原生 id 时显示真实头像（GET /api/avatars/:native，群成员带 room），
@@ -65,10 +84,31 @@ const AVATAR_RETRY_MS = 60_000;
 export function Avatar({ name, native, room, size = "md", self, className }: { name: string; native?: string; room?: string; size?: "sm" | "md" | "lg"; self?: boolean; className?: string }) {
   const h = hue(name);
   const src = native ? `/api/avatars/${encodeURIComponent(native)}${room ? `?room=${encodeURIComponent(room)}` : ""}` : undefined;
-  const missed = src !== undefined && Date.now() - (avatarMiss.get(src) ?? -Infinity) < AVATAR_RETRY_MS;
-  const [state, setState] = React.useState<"loading" | "ok" | "failed">("loading");
-  React.useEffect(() => setState("loading"), [src]);
-  const showImg = src !== undefined && !missed && state !== "failed";
+  const known = src !== undefined && avatarLoaded.has(src);
+  const missed = src !== undefined && !known && Date.now() - (avatarMiss.get(src) ?? -Infinity) < AVATAR_RETRY_MS;
+  const [state, setState] = React.useState<{ src?: string; status: "loading" | "ok" | "failed"; attempt: number }>({ src, status: known ? "ok" : "loading", attempt: 0 });
+  // 地址变了：在渲染中重置（不经过 effect，就没有一帧用旧状态画新头像）
+  if (state.src !== src) setState({ src, status: src !== undefined && avatarLoaded.has(src) ? "ok" : "loading", attempt: 0 });
+  const status = state.src === src ? state.status : known ? "ok" : "loading";
+  const attempt = state.src === src ? state.attempt : 0;
+  React.useEffect(() => {
+    if (status !== "failed" || src === undefined || attempt >= REFRESH_RETRY_MS.length) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void refreshing(src).then((again) => {
+      if (!alive) return;
+      if (!again) return void avatarMiss.set(src, Date.now());
+      timer = setTimeout(() => setState((s) => (s.src === src ? { src, status: "loading", attempt: s.attempt + 1 } : s)), REFRESH_RETRY_MS[attempt]);
+    });
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [status, src, attempt]);
+  const showImg = src !== undefined && (known || (!missed && status !== "failed"));
+  const ok = showImg && status === "ok";
+  // 重试换一个查询参数，避开浏览器对失败请求的复用；服务端忽略它
+  const imgSrc = src && attempt > 0 ? `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}` : src;
   return (
     <span
       aria-hidden
@@ -80,18 +120,24 @@ export function Avatar({ name, native, room, size = "md", self, className }: { n
       )}
       style={self ? undefined : { background: `oklch(0.92 0.05 ${h})`, color: `oklch(0.42 0.11 ${h})` }}
     >
-      {state !== "ok" || !showImg ? [...name][0] : null}
+      {ok ? null : [...name][0]}
       {showImg && (
         <img
-          src={src}
+          key={attempt}
+          src={imgSrc}
           alt=""
-          loading="lazy"
+          loading={known ? "eager" : "lazy"}
+          decoding={known ? "sync" : "async"}
           draggable={false}
-          className={cn("absolute inset-0 size-full object-cover", state !== "ok" && "invisible")}
-          onLoad={() => setState("ok")}
+          className={cn("absolute inset-0 size-full object-cover", !ok && "invisible")}
+          onLoad={() => {
+            avatarLoaded.add(src);
+            avatarMiss.delete(src);
+            setState((s) => (s.src === src ? { ...s, status: "ok" } : s));
+          }}
           onError={() => {
-            avatarMiss.set(src, Date.now());
-            setState("failed");
+            avatarLoaded.delete(src);
+            setState((s) => (s.src === src ? { ...s, status: "failed" } : s));
           }}
         />
       )}

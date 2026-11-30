@@ -108,6 +108,9 @@ test('every implemented route returns a vendored OpenAPI/SDK schema response', a
     await visit('GET', `${root}/${path}`); await visit('GET', `${root}/${path}/${id}`);
   }
   await visit('GET', `${root}/threads/${fixturePeerId}/messages`);
+  fake.control.seed({ avatars: { [fixturePeerId]: 'cached' } });
+  const avatar = await visit('GET', `${root}/avatars/${fixturePeerId}`, undefined, { raw: true, status: 200 }); assert.equal(avatar.headers.get('content-type'), 'image/png');
+  const refresh = await visit('POST', `${root}/avatars/${fixturePeerId}/refresh`, { roomId: fixtureGroupId }, { status: 202 }); assertSchema(refresh, 'NativeOperation');
   await visit('GET', `${root}/groups/${fixtureGroupId}/members`);
   await visit('GET', `${root}/groups/${fixtureGroupId}/members/${fixturePeerId}`);
   const accept = await visit('POST', root + '/contact-requests/fixture-request/accept', { expectedVersion: 'fixture-request-1' }, { key: 'fixture-accept', status: 202 }); fake.control.driveOperation(accept.id, 'succeeded');
@@ -137,7 +140,7 @@ test('every implemented route returns a vendored OpenAPI/SDK schema response', a
   const transfer = await visit('POST', root + '/messages/fixture-media-message/media-transfers', { messageId: 'fixture-media-message' }, { status: 202 }); fake.control.driveJob(transfer.id, 'available');
   const audio = await visit('GET', root + '/media/fixture-asset/content', undefined, { raw: true, status: 200 }); assert.equal(audio.headers.get('content-type'), 'audio/wav'); assert.equal(Buffer.from(await audio.arrayBuffer()).subarray(0, 4).toString(), 'RIFF');
   assert.deepEqual(fake.routes.map(r => `${r.method} ${r.path}`).filter(r => !visited.has(r)), [], 'every implemented method/path must be exercised');
-  assert.equal(visited.size, 55);
+  assert.equal(visited.size, 57);
 });
 
 test('SSE resume, newest, explicit-after/header precedence, JSON pages and ACK', async t => {
