@@ -331,7 +331,7 @@ bash server/scripts/bundled-container-smoke.sh
 
 ## 许可证
 
-- **网关与客户端（`server/`、`clients/python/`）**：MIT License，见 [server/LICENSE](server/LICENSE)。
+- **本仓库**：除下面单独说明的目录外，均为 MIT License，见 [LICENSE](LICENSE)（含 `server/`、`web/`、`clients/python/`、Hermes 与 AstrBot 适配器）。
 - **MaiBot 适配器（`adapters/maibot/wechat_adapter/`）**：[GPL-3.0-or-later](adapters/maibot/wechat_adapter/LICENSE)，衍生自 MaiBot-SnowLuma-Adapter 1.1.13，保留原作者署名与许可。
 - **Docker 镜像内附 FFmpeg 7.1.3**：启用 `--enable-gpl --enable-version3 --enable-libx264`，按 GPLv3 作为独立进程运行，不与 SolWind 链接；对应源码压缩包与 GPLv3 许可文本随镜像保存在 `/opt/ffmpeg/share/doc`。
 - **managed 镜像内附 `agent-wechat v3.2.1`（`wx`）**：取自上游公开 MIT 发布版本并校验 sha256，对应许可证与第三方声明随镜像保存在 `/usr/share/doc/agent-wechat-native`。
