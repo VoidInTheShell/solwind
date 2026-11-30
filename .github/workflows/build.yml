@@ -101,3 +101,8 @@ jobs:
             solwind-${{ inputs.version }}.tar.gz
             solwind-${{ inputs.version }}.tar.gz.sha256
           retention-days: 7
+
+  container:
+    uses: ./.github/workflows/container.yml
+    with:
+      ref: ${{ inputs.ref }}

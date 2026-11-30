@@ -1,0 +1,44 @@
+name: native container
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  bundled:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Compile pinned agent-wechat source
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile.native
+          outputs: type=local,dest=.native-artifact
+          cache-from: type=gha,scope=solwind-native
+          cache-to: type=gha,mode=max,scope=solwind-native
+      - name: Build bundled smoke image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: bundled-test
+          build-contexts: |
+            native-bundle=.native-artifact
+          tags: solwind:bundled-test
+          load: true
+          cache-from: type=gha,scope=solwind-bundled
+          cache-to: type=gha,mode=max,scope=solwind-bundled
+      - name: Real daemon packaging smoke (no external network, login or send)
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 --memory 768m \
+            --tmpfs /tmp:rw,noexec,nosuid,size=192m,mode=1777 solwind:bundled-test

@@ -5,6 +5,8 @@
 !server/LICENSE
 !server/src/
 !server/src/**
+!server/deploy/
+!server/deploy/**
 !server/test/
 !server/test/**
 !server/scripts/
@@ -20,3 +22,4 @@
 !web/tsconfig*.json
 !web/vite.config.ts
 !web/components.json
+!web/*.ts

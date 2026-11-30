@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -25,16 +25,26 @@ try {
   } else upstream = { 'upstream.mode': 'managed' };
   const listener = createServer(); listener.listen(0, '127.0.0.1'); await once(listener, 'listening');
   const port = listener.address().port; await new Promise(resolve => listener.close(resolve));
+  if (!managed) {
+    execFileSync(process.execPath, ['deploy/configure-headless.js', upstream['upstream.url'], upstream['upstream.accountId']], {
+      env: { ...process.env, SOLWIND_DATA_DIR: dir, SOLWIND_BIND: '127.0.0.1', SOLWIND_PORT: String(port) }, stdio: 'pipe',
+    });
+  }
   const config = new ConfigStore({ dataDir: dir, displayDataDir: dir });
   await config.patchGlobal(config.revision, { ...upstream, 'manager.host': '127.0.0.1', 'manager.port': port });
   for (let attempt = 0; attempt < 2; attempt++) {
-    child = spawn(process.execPath, ['src/index.ts'], { env: { ...process.env, SOLWIND_DATA_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(process.execPath, ['deploy/entry.js'], { env: { ...process.env, SOLWIND_DATA_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { output += bytes; });
     for (let n = 0; n < 500 && !output.includes('solwind_started'); n++) { assert.equal(child.exitCode, null, output); await delay(10); }
     assert.match(output, /solwind_started/);
     const session = await (await fetch(`http://127.0.0.1:${port}/api/session`)).json();
     assert.equal(session.managed, managed);
+    const panel = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(panel.status, 200);
+    assert.match(await panel.text(), /<html/);
+    const health = spawn(process.execPath, ['deploy/healthcheck.js'], { env: { ...process.env, SOLWIND_DATA_DIR: dir }, stdio: 'inherit' });
+    const [healthCode] = await once(health, 'exit'); assert.equal(healthCode, 0);
     if (managed) {
       const token = readFileSync(join(dir, 'native', 'api-token'), 'utf8').trim();
       let ready = false;

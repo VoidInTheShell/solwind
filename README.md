@@ -1,6 +1,8 @@
 # solwind
 
-agent-wechat → OneBot v11 网关（新一代，区别于 agent-wechat-onebot 原型）。当前只有管理前端 MVP，数据为合成示例。
+agent-wechat → OneBot v11 网关，提供管理面板与媒体代理。组合运行入口为 `cd server && node src/index.ts`。
+
+Docker managed/headless 部署、首次初始化与数据备份见 [部署指南](docs/deploy.md)，运行时验证边界见 [INT-1 报告](server/test/INT1-report.md)。
 
 ## 前端 MVP（web/）
 

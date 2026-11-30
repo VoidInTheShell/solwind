@@ -1,66 +1,76 @@
 # syntax=docker/dockerfile:1
-# Build scripts require the local Docker socket; native source is compiled by Dockerfile.native.
-FROM agent-wechat-onebot:native-artifact AS native-artifact
-FROM node:24.22.1-bookworm-slim AS web-build
+# All builds use the repository root as context. Native compilation is separate.
+FROM scratch AS native-artifact
+COPY --from=native-bundle / /
+
+FROM node:24.22.3-bookworm-slim AS web-build
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-FROM node:24.22.1-bookworm-slim AS runtime
-WORKDIR /app/server
-ENV NODE_ENV=production SOLWIND_DATA_DIR=/data
-COPY server/package.json server/package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
-    && mkdir -p /data && chown node:node /data && chmod 0700 /data
-COPY server/src/ ./src/
-COPY web/src/lib/config-schema.ts /app/web/src/lib/config-schema.ts
-COPY server/scripts/native-info.js ./scripts/native-info.js
-COPY server/LICENSE ./LICENSE
-USER node
-STOPSIGNAL SIGTERM
-CMD ["node", "src/index.ts"]
+# Explicit AMR-NB support; do not depend on distro ffmpeg codec selection.
+FROM debian:bookworm-slim AS ffmpeg-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config curl ca-certificates xz-utils nasm \
+    libmp3lame-dev libopus-dev libopencore-amrnb-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl -fsSLo ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz \
+    && tar -xf ffmpeg.tar.xz --strip-components=1 \
+    && ./configure --prefix=/opt/ffmpeg --disable-debug --disable-doc \
+       --disable-ffplay --disable-ffprobe --enable-version3 \
+       --enable-libmp3lame --enable-libopus --enable-libopencore-amrnb \
+    && make -j2 && make install \
+    && install -Dm644 COPYING.LGPLv3 /opt/ffmpeg/share/doc/COPYING.LGPLv3 \
+    && install -Dm644 ffmpeg.tar.xz /opt/ffmpeg/share/doc/ffmpeg-7.1.3.tar.xz
 
-# Isolated fixtures only: no real WeChat service, credentials, or profiles.
-FROM runtime AS test
+FROM node:24.22.3-bookworm-slim AS runtime
+WORKDIR /app/server
+ENV NODE_ENV=production SOLWIND_DATA_DIR=/data SOLWIND_BIND=0.0.0.0 SOLWIND_PORT=5088
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libmp3lame0 libopus0 libopencore-amrnb0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o node -g node -m 0700 /data
+COPY --from=ffmpeg-build /opt/ffmpeg/ /opt/ffmpeg/
+ENV PATH=/opt/ffmpeg/bin:$PATH
+RUN ffmpeg -hide_banner -encoders > /tmp/encoders \
+    && for codec in pcm_s16le libmp3lame libopus libopencore_amrnb; do \
+         grep -Eq "[[:space:]]$codec[[:space:]]" /tmp/encoders || exit 1; done \
+    && rm /tmp/encoders
+COPY server/package.json server/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY server/src/ ./src/
+COPY server/deploy/ ./deploy/
+COPY server/LICENSE ./LICENSE
+COPY web/src/lib/config-schema.ts /app/web/src/lib/config-schema.ts
+COPY --from=web-build /web/dist/ /app/web/dist/
+USER node
+EXPOSE 5088
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD node deploy/healthcheck.js
+CMD ["node", "deploy/entry.js"]
+
+FROM runtime AS headless
+CMD ["node", "deploy/entry.js", "--headless"]
+
+# Production dependencies only, fake upstream and no external network.
+FROM headless AS test
 COPY server/test/ ./test/
-COPY server/scripts/ ./scripts/
-# Source typechecking runs in CI with devDependencies and the repo parity inputs.
-# This image intentionally proves production-dependency-only native TS execution.
+COPY server/scripts/*smoke* ./scripts/
 CMD ["sh", "-c", "node --test --test-concurrency=1 test/*.test.ts && node scripts/runtime-smoke.js"]
 
-# Native installation is independent of the frontend bundle for local cache reuse.
-FROM runtime AS native-runtime
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+FROM runtime AS managed-base
 COPY --from=native-artifact /usr/local/bin/wx /usr/local/bin/wx
 COPY --from=native-artifact /usr/share/doc/agent-wechat-native/ /usr/share/doc/agent-wechat-native/
-USER node
+LABEL io.solwind.native.revision="807044926db334f38f09cffc280f6a72cd5d0a3a"
 
-# Management is an explicit separate target; headless runtime stays compatible.
-FROM runtime AS manager-base
-COPY --from=web-build /web/dist/ /app/web/dist/
-EXPOSE 5088
-CMD ["node", "src/index.ts"]
-
-# Default management image runs the locally compiled native client in the same container.
-FROM native-runtime AS manager
-LABEL io.agentwechat.native.source="https://github.com/thisnick/agent-wechat" \
-      io.agentwechat.native.revision="807044926db334f38f09cffc280f6a72cd5d0a3a"
-COPY --from=web-build /web/dist/ /app/web/dist/
-EXPOSE 5088
-CMD ["node", "src/index.ts"]
-
-# Contract API fixtures do not launch a real client or contact WeChat.
-FROM manager-base AS manager-test
-COPY server/test/ ./test/
-COPY server/scripts/ ./scripts/
-CMD ["sh", "-c", "node --test --test-concurrency=1 test/*.test.ts && node scripts/runtime-smoke.js"]
-
-# Real bundled daemon, no external network and no login/send requests.
-FROM manager AS bundled-test
-COPY server/scripts/ ./scripts/
-COPY server/test/support/fake-agent-wechat/ ./test/support/fake-agent-wechat/
+# Run with --network none; real daemon packaging, never login/send.
+FROM managed-base AS bundled-test
+COPY server/scripts/*smoke* ./scripts/
 CMD ["node", "scripts/bundled-runtime-smoke.js"]
+
+# The final/default target bundles wx.
+FROM managed-base AS managed

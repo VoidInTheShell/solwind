@@ -1,46 +1,35 @@
-# Linux: attach to an ALREADY provisioned, authenticated native daemon on host loopback.
+# Run from the repository root: docker compose -f server/compose.yaml up -d --build
 services:
-  onebot:
-    image: agent-wechat-onebot:local
+  solwind:
+    image: solwind:${SOLWIND_TAG:-local}
     build:
       context: ..
       dockerfile: server/Dockerfile
-      target: runtime
-    network_mode: host
-    user: "1000:1000"
+      target: managed
+      additional_contexts:
+        native-bundle: ../.native-artifact
     init: true
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+      - /tmp:rw,noexec,nosuid,size=192m,mode=1777
     volumes:
-      - onebot-data:/data
-    secrets:
-      - native-token
-      - onebot-token
+      - solwind-data:/data
+    ports:
+      # To expose the panel, change PANEL_PUBLISH_ADDR and configure HTTPS/public origin.
+      - "${PANEL_PUBLISH_ADDR:-127.0.0.1}:${PANEL_PORT:-5088}:${PANEL_PORT:-5088}"
     environment:
-      WECHAT_URL: ${WECHAT_URL:-http://127.0.0.1:6174/}
-      WECHAT_ACCOUNT_ID: ${WECHAT_ACCOUNT_ID:?Set the exact native account ID}
-      WECHAT_INITIAL_CURSOR: ${WECHAT_INITIAL_CURSOR:-0}
-      WECHAT_TOKEN_FILE: /run/secrets/native-token
-      ONEBOT_ACCESS_TOKEN_FILE: /run/secrets/onebot-token
-      ONEBOT_HOST: 127.0.0.1
-      ONEBOT_PORT: ${ONEBOT_PORT:-5700}
-      ONEBOT_REVERSE_URL: ${ONEBOT_REVERSE_URL:-}
-      # Reverse authentication defaults to ONEBOT_ACCESS_TOKEN. Use the same on the consumer.
+      SOLWIND_DATA_DIR: /data
+      SOLWIND_BIND: 0.0.0.0
+      SOLWIND_PORT: "${PANEL_PORT:-5088}"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.ONEBOT_PORT||5700)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "deploy/healthcheck.js"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
-    stop_grace_period: 15s
+      start_period: 30s
+    stop_grace_period: 60s
     restart: unless-stopped
 volumes:
-  onebot-data:
-secrets:
-  native-token:
-    file: ${WECHAT_TOKEN_PATH:-./secrets/native-token}
-  onebot-token:
-    file: ${ONEBOT_TOKEN_PATH:-./secrets/onebot-token}
+  solwind-data:

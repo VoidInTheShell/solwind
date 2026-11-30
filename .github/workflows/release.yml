@@ -44,8 +44,14 @@ jobs:
       ref: ${{ needs.verify.outputs.sha }}
       version: ${{ needs.verify.outputs.version }}
 
+  native-container:
+    needs: verify
+    uses: ./.github/workflows/container-native.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
   publish:
-    needs: [verify, build]
+    needs: [verify, build, native-container]
     runs-on: ubuntu-latest
     permissions:
       contents: write
