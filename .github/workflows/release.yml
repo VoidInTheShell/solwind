@@ -50,8 +50,11 @@ jobs:
     with:
       ref: ${{ needs.verify.outputs.sha }}
 
+  adapters:
+    uses: ./.github/workflows/adapters.yml
+
   publish:
-    needs: [verify, build, native-container]
+    needs: [verify, build, native-container, adapters]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -82,6 +85,8 @@ jobs:
               git log --no-merges --format='- %s (%h)' "$SHA"
             fi
           } > notes.md
+          python adapters/package.py "$VERSION"
           gh release create "$tag" --verify-tag --latest \
             --title "SolWind ${VERSION}" --notes-file notes.md \
-            "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256"
+            "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256" \
+            "solwind-adapter-astrbot-${VERSION}.zip" "solwind-adapter-maibot-${VERSION}.zip"

@@ -1,0 +1,36 @@
+name: adapter-test
+on:
+  workflow_call:
+    inputs:
+      adapter:
+        type: string
+        required: true
+      repository:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+      python:
+        type: string
+        default: '3.12'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.commit }}
+          path: framework
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python }}
+      - run: python -m pip install uv==0.13.10
+      - name: Install framework, standalone requirements and local client; test fake gateways
+        env:
+          ADAPTER_PYTHON: ${{ inputs.python }}
+        run: bash adapters/test-adapter.sh '${{ inputs.adapter }}' "$GITHUB_WORKSPACE/framework" "$RUNNER_TEMP/adapter-venv"

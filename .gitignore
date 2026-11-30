@@ -11,3 +11,7 @@ artifacts/
 *.sqlite*
 .pi/
 .vite/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc

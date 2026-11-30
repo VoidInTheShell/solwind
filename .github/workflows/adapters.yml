@@ -1,0 +1,32 @@
+name: adapters
+on:
+  push:
+    branches: [dev]
+    paths: ['adapters/**', 'clients/python/**', '.github/workflows/adapter*.yml']
+  pull_request:
+    branches: [dev, main]
+    paths: ['adapters/**', 'clients/python/**', '.github/workflows/adapter*.yml']
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  hermes:
+    uses: ./.github/workflows/adapter-test.yml
+    with:
+      adapter: hermes
+      repository: NousResearch/hermes-agent
+      commit: 2d2808ee84549f9836b0056750265058e5488a8a
+      python: '3.14'
+  astrbot:
+    uses: ./.github/workflows/adapter-test.yml
+    with:
+      adapter: astrbot
+      repository: AstrBotDevs/AstrBot
+      commit: 3d92821ad9d90df33fc242e7b159a3260075eb2c
+  maibot:
+    uses: ./.github/workflows/adapter-test.yml
+    with:
+      adapter: maibot
+      repository: Mai-with-u/MaiBot
+      commit: 2a9af62cec37035d29237acbe2cf3adceb700b27

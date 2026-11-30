@@ -2,7 +2,7 @@
 
 agent-wechat → OneBot v11 网关，提供管理面板与媒体代理。组合运行入口为 `cd server && node src/index.ts`。
 
-Docker managed/headless 部署、首次初始化与数据备份见 [部署指南](docs/deploy.md)，运行时验证边界见 [INT-1 报告](server/test/INT1-report.md)。
+Docker managed/headless 部署、首次初始化与数据备份见 [部署指南](docs/deploy.md)，运行时验证边界见 [INT-1 报告](server/test/INT1-report.md)。Hermes、AstrBot、MaiBot 插件源码与安装方法见 [后端适配器](adapters/README.md)。
 
 ## 前端 MVP（web/）
 
