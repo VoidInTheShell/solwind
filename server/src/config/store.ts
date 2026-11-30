@@ -427,6 +427,7 @@ export function buildEndpointConfig(flat: EndpointFlatValues): EndpointConfig {
         groupMode: flat['endpoints[].policy.inbound.groupMode'],
         groupAllowlist: [...flat['endpoints[].policy.inbound.groupAllowlist']],
         groupBlocklist: [...flat['endpoints[].policy.inbound.groupBlocklist']],
+        privateAllowlist: [...flat['endpoints[].policy.inbound.privateAllowlist']],
         userBlocklist: [...flat['endpoints[].policy.inbound.userBlocklist']],
         conversationTypes: [...flat['endpoints[].policy.inbound.conversationTypes']],
         officialAccountAsNotice: flat['endpoints[].policy.inbound.officialAccountAsNotice'],

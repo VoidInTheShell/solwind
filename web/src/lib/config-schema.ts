@@ -770,6 +770,18 @@ export const CONFIG: ConfigItem[] = [
   "phase": "P1"
  },
  {
+  "key": "endpoints[].policy.inbound.privateAllowlist",
+  "label": "私聊白名单",
+  "group": "端点策略",
+  "scope": "endpoint",
+  "type": "list",
+  "apply": "hot",
+  "secret": false,
+  "required": false,
+  "why": "填了就只转发这些人的私聊（原生 wxid，# 后面可写备注）；留空则按“转发私聊”开关处理全部私聊。不影响群消息。",
+  "phase": "P1"
+ },
+ {
   "key": "endpoints[].policy.inbound.groupMode",
   "label": "群过滤模式",
   "group": "端点策略",

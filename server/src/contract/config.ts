@@ -116,6 +116,8 @@ export interface ConfigValues {
   /** 群黑名单; endpoint; hot; P1. */
   "endpoints[].policy.inbound.groupBlocklist": string[];
   /** 用户黑名单; endpoint; hot; P2. */
+  /** 私聊白名单; endpoint; hot; P1. Empty = all private chats (subject to privateEnabled). */
+  "endpoints[].policy.inbound.privateAllowlist": string[];
   "endpoints[].policy.inbound.userBlocklist": string[];
   /** 转发的会话类型; endpoint; hot; P1. */
   "endpoints[].policy.inbound.conversationTypes": ("T01" | "T02" | "T03" | "T04" | "T05")[];
@@ -378,6 +380,7 @@ export type ConfigTree = {
         groupMode: ConfigValues["endpoints[].policy.inbound.groupMode"];
         groupAllowlist: ConfigValues["endpoints[].policy.inbound.groupAllowlist"];
         groupBlocklist: ConfigValues["endpoints[].policy.inbound.groupBlocklist"];
+        privateAllowlist: ConfigValues["endpoints[].policy.inbound.privateAllowlist"];
         userBlocklist: ConfigValues["endpoints[].policy.inbound.userBlocklist"];
         conversationTypes: ConfigValues["endpoints[].policy.inbound.conversationTypes"];
         officialAccountAsNotice: ConfigValues["endpoints[].policy.inbound.officialAccountAsNotice"];

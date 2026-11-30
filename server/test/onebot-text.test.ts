@@ -174,3 +174,14 @@ test('dispatcher logs quote fallback, sends plain private at, and distinguishes 
   const missing = await h.invoke('wechat_get_send_status', { idempotency_key: 'fixture_missing_key' }); assert.equal(missing.retcode, 1400); assert.equal(missing.wording, 'send_not_found');
   assert.equal((await h.invoke('send_poke')).retcode, 1404);
 });
+
+test('private allowlist: only listed peers pass, empty list keeps all private chats, groups unaffected', async () => {
+  const mem = memoryStore();
+  const converter = new TextEventConverter(fakeNative({ message: async () => message() }), mem.store, binding), ep = endpoint();
+  const prepared = await converter.prepare(event); // private chat with wxid_fixture_friend
+  assert.equal(mem.store.transaction(() => converter.convert(prepared, ep)).length, 1);
+  ep.policy.inbound.privateAllowlist = ['wxid_fixture_other'];
+  assert.deepEqual(mem.store.transaction(() => converter.convert(prepared, ep)), []);
+  ep.policy.inbound.privateAllowlist = ['wxid_fixture_other', 'wxid_fixture_friend'];
+  assert.equal(mem.store.transaction(() => converter.convert(prepared, ep)).length, 1);
+});

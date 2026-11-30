@@ -91,7 +91,7 @@ export class TextEventConverter implements EventConverter {
       const group = isGroupThreadId(m.threadId), policy = endpoint.policy.inbound;
       const sender = m.senderId ?? (m.direction === 'outgoing' ? this.binding.ownUsername : m.threadId);
       if (policy.userBlocklist.includes(sender)) return [];
-      if (forward !== 'on' && (group ? policy.groupMode === 'none' || policy.groupMode === 'allowlist' && !policy.groupAllowlist.includes(m.threadId) || policy.groupMode === 'blocklist' && policy.groupBlocklist.includes(m.threadId) : !policy.privateEnabled)) return [];
+      if (forward !== 'on' && (group ? policy.groupMode === 'none' || policy.groupMode === 'allowlist' && !policy.groupAllowlist.includes(m.threadId) || policy.groupMode === 'blocklist' && policy.groupBlocklist.includes(m.threadId) : !policy.privateEnabled || policy.privateAllowlist.length > 0 && !policy.privateAllowlist.includes(m.threadId))) return [];
       const base = { time: Math.floor(Date.parse(event.createdAt) / 1000), self_id: this.store.peer('user', this.binding.ownUsername).num,
         post_type: 'notice' as const, user_id: this.store.peer('user', sender).num, message_id: prepared.recalled.num,
         wechat: { platform: 'wechat' as const, user: sender, thread_id: m.threadId, message_id: m.id, server_id: event.data.serverId } };
@@ -112,7 +112,7 @@ export class TextEventConverter implements EventConverter {
     if (group) {
       if (forward !== 'on' && (p.groupMode === 'none' || p.groupMode === 'allowlist' && !p.groupAllowlist.includes(m.threadId) || p.groupMode === 'blocklist' && p.groupBlocklist.includes(m.threadId))) return [];
       if (p.groupAtSelfOnly && !isMentioningSelf(m, this.binding.ownUsername)) return [];
-    } else if (forward !== 'on' && !p.privateEnabled) return [];
+    } else if (forward !== 'on' && (!p.privateEnabled || p.privateAllowlist.length > 0 && !p.privateAllowlist.includes(m.threadId))) return [];
     if (isSkippedSystemMessage(m)) return [];
     const noticeType = category === 'T04' ? 'wechat_official_message' : category === 'T05' || isSystemPromptMessage(m) ? 'wechat_system' : undefined;
     if (forward !== 'on' && (category === 'T04' && !p.officialAccountAsNotice || category === 'T05' && !p.systemAsNotice)) return [];

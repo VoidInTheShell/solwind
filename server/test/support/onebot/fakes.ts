@@ -25,7 +25,7 @@ export const binding = { serverId: 'fixture_server', accountId: 'fixture_account
 export function endpoint(): EndpointConfig {
   // Only fields consumed by B1; other transport/config fields are irrelevant to these port tests.
   return { id: 'fixture_endpoint', messageFormat: 'array', reportSelfMessage: false, compat: { identity: 'solwind' }, policy: {
-    inbound: { privateEnabled: true, groupMode: 'all', groupAllowlist: [], groupBlocklist: [], userBlocklist: [], conversationTypes: ['T01', 'T02', 'T03'], groupAtSelfOnly: false, officialAccountAsNotice: false, systemAsNotice: false },
+    inbound: { privateEnabled: true, privateAllowlist: [], groupMode: 'all', groupAllowlist: [], groupBlocklist: [], userBlocklist: [], conversationTypes: ['T01', 'T02', 'T03'], groupAtSelfOnly: false, officialAccountAsNotice: false, systemAsNotice: false },
     outbound: { targetScope: 'mapped_only', replyWindowSeconds: 3600 },
     rateLimit: { perConversationPerMinute: 0, globalPerMinute: 0, burst: 5, onExceed: 'queue' },
     actions: { send: true, deny: [], extraAllow: [] }, unsupportedSegment: 'reject',

@@ -17,7 +17,7 @@ No framework checkout was modified. The test script intentionally stages the plu
 into the disposable framework directory so imports exercise normal framework APIs.
 
 Every standalone client requirement uses the full public SolWind commit
-`eeded97b10b6c9cc954a360d191510635c5bfcee`. Its Git dependency was successfully
+`82d003ea7bda2d8c1837521800020fb70f04d36c`. Its Git dependency was successfully
 downloaded and installed before replacing it with the current local client for CI tests.
 The full pin is declared in requirements, Hermes plugin.yaml and MaiBot pyproject.toml.
 
