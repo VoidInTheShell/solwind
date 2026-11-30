@@ -16,3 +16,4 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .native-artifact/
+e2e.local*.json
