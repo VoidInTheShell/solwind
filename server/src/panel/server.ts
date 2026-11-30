@@ -41,6 +41,8 @@ export interface PanelOptions {
   /** Exact public origin when terminated by a trusted reverse proxy; never trust forwarded headers. */
   mediaRoute?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
   publicOrigin?: string; version?: string;
+  /** Login attempt re-read cadence while one is active (default 1000 ms). */
+  loginPollMs?: number;
 }
 function text(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value) throw new ConfigError('invalid_request', 400, `${field} 必须是非空文本`);
@@ -81,7 +83,12 @@ export async function startPanel(options: PanelOptions) {
     idleMs: () => config.getGlobal('manager.session.idleMinutes')*60000,
     absoluteMs: () => config.getGlobal('manager.session.absoluteHours')*3600000 });
   config.setPasswordHooks({ isConfigured: () => auth.initialized, onChange: password => auth.setPassword(password) });
-  const client = new PanelClient(native, config, options.runtime), streams = options.streams ?? new PanelStreams();
+  const streams = options.streams ?? new PanelStreams();
+  const client = new PanelClient(native, config, options.runtime, { pollMs: options.loginPollMs, publish: state => {
+    streams.state({ event: 'login', data: state.login });
+    streams.state({ event: 'session', data: state.session });
+    streams.state({ event: 'account', data: state.account });
+  } });
   const recorder = options.recorder ?? new UpstreamCallRecorder();
   const host = options.host ?? config.getGlobal('manager.host');
   const port = options.port ?? config.getGlobal('manager.port');
@@ -99,7 +106,8 @@ export async function startPanel(options: PanelOptions) {
       const page = await native.threads({ cursor });
       for (const item of page.items) {
         if ('deleted' in item) continue;
-        const classification = classifyPeerAndThread(item.peerId, { classification: item.classification, threadKind: item.kind });
+        const relation = item.kind === 'direct' ? (await native.contact(item.peerId).catch(() => undefined))?.relation ?? undefined : undefined;
+        const classification = classifyPeerAndThread(item.peerId, { classification: item.classification, threadKind: item.kind, relation });
         const num = store.peer(classification.kind === 'T02' || classification.kind === 'T03' ? 'group' : 'user', item.peerId).num;
         const override = overrides.get(item.id);
         const projection = messages().filter(m => m.thread.id === item.id).sort((a,b) => b.at.localeCompare(a.at));
@@ -375,5 +383,5 @@ export async function startPanel(options: PanelOptions) {
   const address = server.address(); if (address && typeof address === 'object') boundPort = address.port;
   config.setDerivePublicBaseUrl(() => `${options.publicOrigin ?? `http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`}/media/`);
   return { server, auth, client, streams, recorder, port:boundPort, publishMessage,
-    close:async () => { server.closeAllConnections(); await new Promise<void>((ok,reject) => server.close(e => e ? reject(e) : ok())); streams.close(); auth.close(); storage.close(); } };
+    close:async () => { server.closeAllConnections(); await new Promise<void>((ok,reject) => server.close(e => e ? reject(e) : ok())); client.close(); streams.close(); auth.close(); storage.close(); } };
 }

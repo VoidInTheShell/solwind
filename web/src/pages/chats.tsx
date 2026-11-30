@@ -140,7 +140,7 @@ export function ChatsPage() {
             <div className="truncate font-medium">{c.name}</div>
             <div className="mt-0.5 flex gap-1">
               <ThreadBadge kind={c.kind} />
-              <PeerBadge peer={c.peer} />
+              <PeerBadge peer={c.peer} thread={c.kind} />
             </div>
           </div>
         </div>

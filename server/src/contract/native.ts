@@ -16,6 +16,8 @@ export interface NativeAccount {
   authenticated: boolean;
   connection: string;
   autoConnect: boolean;
+  /** False while the initial contact/group sync after login is still running. */
+  contactSyncReady?: boolean;
 }
 export interface NativeCapabilities {
   nativeRuntime: boolean;

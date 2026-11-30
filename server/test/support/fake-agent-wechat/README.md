@@ -82,6 +82,7 @@ Control methods:
 | `driveJob(id, state, patch)` | Advance job; download `available` exposes bytes and emits `media.ready`; terminal media sends emit `send.updated` too |
 | `driveOperation(id, state, result)` | Advance operation; `succeeded` applies queued group/contact/recall effects and login connection state |
 | `setConnection(connection, authenticated?)` | Change account and emit connection/update events |
+| `patchAccount(patch)` | Patch account resource fields (e.g. `contactSyncReady`) and emit `account.updated` |
 | `fault({ method?, path?, times?, latencyMs?, status?, code?, body?, disconnect?, sendState? })` | Queue request fault or canned response; first matching fault wins; default once; path supports `*` and account-relative paths |
 | `clearFaults()` | Remove queued request faults |
 | `expireCursor()` | Force a cursor gap, consuming a sequence number; older HTTP cursors get 410 and active SSE streams get an error frame and close |

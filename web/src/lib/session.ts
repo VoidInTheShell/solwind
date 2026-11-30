@@ -132,9 +132,9 @@ export const isLoggingIn = (s: Session | null) => s?.kind === "first_run" || s?.
 
 
 /** 需要显示二维码而还没有登录尝试时，自动发起一次（首次安装直接出二维码）。失败不自动重试。 */
-export function ensureLogin(auto = true) {
-  if (starting || live.overview?.client.login) return;
-  if (auto && autoTried) return;
+export function ensureLogin(auto = true): Promise<void> {
+  if (starting) return starting;
+  if (live.overview?.client.login || (auto && autoTried)) return Promise.resolve();
   autoTried = true;
   set({ loginStarting: true });
   starting = api
@@ -146,6 +146,7 @@ export function ensureLogin(auto = true) {
       starting = null;
       set({ loginStarting: false });
     });
+  return starting;
 }
 
 // —— 客户端操作（POST /api/client/*，返回 ClientState） ——

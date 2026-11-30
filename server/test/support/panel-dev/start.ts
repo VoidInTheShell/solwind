@@ -44,16 +44,20 @@ const threads = [
 
 let op = { accountId: 'fixture', createdAt: now(), id: 'op_fixture_1', kind: 'login', result: { qrGeneration: 1, expiresAt: Math.floor(Date.now() / 1000) + 300 } as Record<string, unknown>, state: 'awaiting_scan', updatedAt: now() };
 let opSeq = 1;
-const newOp = () => {
+// `slow-qr` makes the next QR take 4 s (spinner + "正在获取二维码…"); `syncing` is the initial
+// contact sync after a successful login (runtime.syncing hook).
+let slowQr = false, syncing = false;
+const newOp = async () => {
   opSeq++;
-  op = { ...op, id: `op_fixture_${opSeq}`, state: 'awaiting_scan', result: { qrGeneration: 1, expiresAt: Math.floor(Date.now() / 1000) + 300 } };
+  if (slowQr) await new Promise((r) => setTimeout(r, 4000));
+  op = { ...op, id: `op_fixture_${opSeq}`, state: 'awaiting_scan', result: { qrGeneration: 1, qrAvailable: true, expiresAt: Math.floor(Date.now() / 1000) + 300 } };
   return op;
 };
 
 const account = (): Account => ({
   wxid: 'wxid_fixture_self', selfId: 1234567890, nickname: '示例机器人', alias: 'fixture_bot', state: 'online', loginState: null,
   daemon: { version: 'wx 3.2.1', serverId: 'srv_fixture', url: 'http://127.0.0.1:6174', mode: 'managed', pid: 4242, startedAt: now(), restarts24h: 0, dataDir: '/srv/fixture/agent-wechat' },
-  scopes: ['read', 'send', 'media'], since: now(),
+  scopes: ['read', 'send', 'media'], since: new Date(Date.now() - 192 * 60000).toISOString(),
   cursor: { current: '120', acked: '118', newest: '120', retainedFrom: '1' },
   stream: { state: 'connected', connectedAt: now(), reconnects24h: 0, lastEventAt: now() },
   pipeline: 'running',
@@ -178,7 +182,17 @@ function avatarPng(id: string) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(Array(8).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
 }
 const conversations: { native: string; forward: 'default' | 'on' | 'off'; last_inbound_at: null }[] = [];
-const metrics = (): Metrics => ({ inbound24h: 12, forwarded24h: 9, filtered24h: 3, outbound24h: 4, needsReview: needsReviewSends().length, failed24h: 0, idMap: { users: 31, groups: 2, messages: 12 }, storage: { dbMB: 1.2, mediaCacheMB: 0, mediaCacheLimitMB: 2048 }, lagEvents: 2 });
+// Synthetic hourly trend (daytime peak, quiet nights); `trend-empty` toggles an all-zero day.
+let trendEmpty = false;
+const hourly = (): Metrics['hourly'] => {
+  const last = Date.now() - (Date.now() % 3600000);
+  return Array.from({ length: 24 }, (_, i) => {
+    const at = new Date(last - (23 - i) * 3600000), h = at.getHours();
+    const wave = h >= 8 && h <= 23 ? Math.round(18 + 14 * Math.sin(((h - 8) / 15) * Math.PI) + ((i * 7) % 5)) : (i % 3);
+    return { at: at.toISOString(), inbound: trendEmpty ? 0 : wave, outbound: trendEmpty ? 0 : Math.round(wave * 0.4) };
+  });
+};
+const metrics = (): Metrics => ({ inbound24h: 12, forwarded24h: 9, filtered24h: 3, outbound24h: 4, needsReview: needsReviewSends().length, failed24h: 0, idMap: { users: 31, groups: 2, messages: 12 }, storage: { dbMB: 1.2, mediaCacheMB: 0, mediaCacheLimitMB: 2048 }, lagEvents: 2, hourly: hourly() });
 
 const panel = await startPanel({
   dataDir: dir, config, native, host: '127.0.0.1', port: 0, publicOrigin: `http://127.0.0.1:${port}`, bootstrapToken, recorder,
@@ -201,6 +215,7 @@ const panel = await startPanel({
     skipToLatest: async () => { if (state.account) state.account.pipeline = 'running'; publish(); },
     avatar: async (id) => ({ bytes: avatarPng(id ?? 'wxid_fixture_self'), contentType: 'image/png' }),
     refreshAvatar: async (id, room) => { console.log(`avatar refresh requested: ${id}${room ? ` (room ${room})` : ''}`); },
+    syncing: () => syncing,
   },
   metrics, needsReview: () => needsReviewSends(),
   mediaLink: (id, kind) => `http://127.0.0.1:${port}/media/fixture_${kind}_${encodeURIComponent(id)}`,
@@ -243,14 +258,17 @@ function setDaemon(daemon: Daemon) {
   else { state.session ??= { kind: 'online' }; if (state.account) state.account.pipeline = 'running'; }
   publish();
 }
-function loginStep(next: string) {
-  op = { ...op, state: next, updatedAt: now() };
-  panel.streams.state({ event: 'login', data: { ...panel.client.attempt(op), session: state.session ?? { kind: 'first_run', step: 'awaiting_scan' } } });
+/** Upstream login state change; the panel's own login watcher (1 s) also re-reads and pushes it. */
+function loginStep(next: string, result: Record<string, unknown> = op.result) {
+  op = { ...op, state: next, result, updatedAt: now() };
+  if (!panel.client.login) return void console.log('no active login attempt: open the QR first');
+  void panel.client.poke();
 }
 
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
-  scan | approve | expire | cursor-expired | review | message | message-a | outbound | delivered | recall | log-off | sync-fail | log | activity
+  login-starting | scan | approve | login-ok | synced | expire | login-fail | slow-qr
+  trend-empty | cursor-expired | review | message | message-a | outbound | delivered | recall | log-off | sync-fail | log | activity
   delay <ms> (API latency, 0 = off) | help`;
 const scenarios: Record<string, () => void> = {
   online: () => { setDaemon({ kind: 'ready' }); setSession({ kind: 'online' }); },
@@ -264,9 +282,17 @@ const scenarios: Record<string, () => void> = {
   'daemon-restarting': () => setDaemon({ kind: 'restarting', at: now(), exitCode: 137, attempt: 2, maxAttempts: 5, nextRetrySec: 6 }),
   'daemon-stopped': () => setDaemon({ kind: 'stopped', at: now(), exitCode: 1, attempts: 5 }),
   'daemon-ready': () => setDaemon({ kind: 'ready' }),
+  // Login steps (upstream operation states): queued → awaiting_scan → awaiting_approval →
+  // authenticating → succeeded (+ syncing) → online; expired/failed offer the refresh control.
+  'login-starting': () => loginStep('queued', { qrGeneration: op.result.qrGeneration, qrAvailable: false }),
   scan: () => loginStep('awaiting_approval'),
-  approve: () => { loginStep('succeeded'); setSession({ kind: 'online', firstLoginDone: true }); panel.streams.state({ event: 'login', data: null }); },
-  expire: () => loginStep('expired'),
+  approve: () => loginStep('authenticating', {}),
+  'login-ok': () => { syncing = true; state.session = { kind: 'online', firstLoginDone: true }; state.account ??= account(); loginStep('succeeded', {}); },
+  synced: () => { syncing = false; void panel.client.poke(); },
+  expire: () => loginStep('expired', { ...op.result, reason: 'attempt_deadline' }),
+  'login-fail': () => loginStep('failed', { code: 'login_poll_failed' }),
+  'slow-qr': () => { slowQr = !slowQr; console.log(`next QR takes 4 s: ${slowQr}`); },
+  'trend-empty': () => { trendEmpty = !trendEmpty; publish(); console.log(`trend empty: ${trendEmpty}`); },
   'cursor-expired': () => { if (state.account) state.account.pipeline = 'cursor_expired'; publish(); },
   review: () => { const key = `k-review-${Date.now()}`; intent(key, 0, 'needs_review', 0, { failure_detail: '提交后连接中断，结果未知。' }); const s = needsReviewSends().find((x) => x.id.endsWith(key)); if (s) panel.streams.state({ event: 'send', data: s }); publish(); },
   message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message (pushed)'); },

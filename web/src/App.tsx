@@ -29,6 +29,8 @@ import { REASON, applyClient, startLive, stopLive, useAccount, useDaemon, useEnd
 import { api, errorText, loadSession, logout, useAuth } from "@/lib/api";
 import type { ClientState, Endpoint } from "@/lib/types";
 import { LoginPage } from "@/pages/login";
+import { OnboardingPage } from "@/pages/onboarding";
+import { useOnboarding } from "@/lib/onboarding";
 import { OverviewPage } from "@/pages/overview";
 import { MessagesPage } from "@/pages/messages";
 import { SendsPage } from "@/pages/sends";
@@ -307,6 +309,7 @@ function SessionBanner({ route }: { route: Route }) {
 /** 面板会话门：未登录显示登录页（路由保留在地址栏，登录后回到原页面）。 */
 export default function App() {
   const auth = useAuth();
+  const onboarding = useOnboarding();
   React.useEffect(() => {
     void loadSession();
   }, []);
@@ -327,6 +330,14 @@ export default function App() {
     return (
       <>
         <LoginPage initialized={auth.session.initialized} />
+        <Toaster position="bottom-right" richColors closeButton />
+      </>
+    );
+  // 首次引导：在本浏览器初始化后先扫码登录微信，完成或跳过后才进入管理面板
+  if (onboarding)
+    return (
+      <>
+        <OnboardingPage />
         <Toaster position="bottom-right" richColors closeButton />
       </>
     );

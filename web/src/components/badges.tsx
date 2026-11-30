@@ -22,8 +22,11 @@ export function ThreadBadge({ kind, className }: { kind: string; className?: str
   );
 }
 
-export function PeerBadge({ peer }: { peer: string }) {
-  return <span className="inline-flex rounded-md bg-muted px-2 py-0.5 text-xs whitespace-nowrap text-muted-foreground">{peerKind(peer).badge}</span>;
+/** Shown next to a ThreadBadge only when it adds information (e.g. 好友/陌生人 for a private chat). */
+export function PeerBadge({ peer, thread }: { peer: string; thread?: string }) {
+  const badge = peerKind(peer).badge;
+  if (thread && (peer === "P04" || badge === threadKind(thread).short)) return null;
+  return <span className="inline-flex rounded-md bg-muted px-2 py-0.5 text-xs whitespace-nowrap text-muted-foreground">{badge}</span>;
 }
 
 export function RoleBadge({ role }: { role?: string }) {

@@ -138,6 +138,14 @@ CREATE TABLE send_reviews (
   reviewed_at TEXT NOT NULL,
   PRIMARY KEY (endpoint_id, caller_key)
 ) STRICT;
+-- Durable hourly message counters for the overview trend (bucket_hour = RFC3339 hour start, UTC).
+-- Incremented inside the intake transaction for message.committed by direction; rows older than
+-- idMapping.messageRetentionDays are purged. Store metadata key login_since holds this login's start.
+CREATE TABLE message_stats (
+  bucket_hour TEXT PRIMARY KEY,
+  inbound INTEGER NOT NULL DEFAULT 0,
+  outbound INTEGER NOT NULL DEFAULT 0
+) STRICT;
 -- Configuration and password-file handling keep the prototype's private atomic files;
 -- sessions remain in memory, preferences and debug history remain in the browser.
 COMMIT;

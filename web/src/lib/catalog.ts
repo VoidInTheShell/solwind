@@ -130,7 +130,7 @@ export const STATE_LEVEL: Record<string, Record<string, Level>> = {
   media: { pending: "progress", available: "ok", expired: "warn", unsupported: "neutral", unknown: "neutral" },
   // 发送记录汇总状态 + 上游 send-status 的分段状态（prepared/inflight/running/conflict）
   send: { queued: "progress", prepared: "progress", submitting: "progress", inflight: "progress", running: "progress", accepted: "ok", failed: "error", conflict: "error", needs_review: "review", cancelled: "neutral" },
-  operation: { queued: "progress", running: "progress", succeeded: "ok", failed: "error", cancelled: "neutral", needs_review: "review", awaiting_scan: "waiting", awaiting_approval: "waiting" },
+  operation: { queued: "progress", running: "progress", succeeded: "ok", failed: "error", cancelled: "neutral", needs_review: "review", awaiting_scan: "waiting", awaiting_approval: "waiting", starting: "progress", authenticating: "progress", syncing: "progress", expired: "error" },
   pipeline: { running: "ok", backpressure: "warn", cursor_expired: "error", identity_mismatch: "error" },
   endpoint: { connected: "ok", connecting: "progress", reconnecting: "progress", disabled: "neutral", auth_failed: "error", error: "error", listening: "ok" },
   delivery: { pending: "progress", delivered: "ok", filtered: "neutral", unknown: "review" },
@@ -154,6 +154,9 @@ export const STATE_LABEL: Record<string, string> = {
   succeeded: "成功",
   awaiting_scan: "等待扫码",
   awaiting_approval: "等待手机确认",
+  starting: "获取二维码中",
+  authenticating: "正在登录",
+  syncing: "正在同步",
   backpressure: "积压",
   cursor_expired: "游标过期",
   identity_mismatch: "身份不匹配",
@@ -174,6 +177,7 @@ export const STATE_LABEL_BY_DOMAIN: Record<string, Record<string, string>> = {
   delivery: { pending: "待投递" },
   media: { pending: "待下载", unknown: "状态未知" },
   endpoint: { error: "连接错误" },
+  operation: { expired: "已失效" },
 };
 export const stateLabel = (domain: string, state: string) => STATE_LABEL_BY_DOMAIN[domain]?.[state] ?? STATE_LABEL[state] ?? state;
 

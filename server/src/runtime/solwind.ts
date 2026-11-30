@@ -156,6 +156,9 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         if (self) ownProfile = { nickname: self.nickname || self.displayName || '', alias: self.alias ?? '' };
       }
       nativeStatus = status; nativeAccount = account; available = true;
+      // This login's start: first seen authenticated + online; kept across restarts, cleared on logout.
+      if (!account.authenticated) { if (store.loginSince()) store.setLoginSince(null); }
+      else if (['online', 'connected'].includes(account.connection) && !store.loginSince()) store.setLoginSince(new Date().toISOString());
       upstreamUploadLimit = caps.mediaUploadMaxBytes;
       uploadLimit = effective.media.upload.maxBytes || upstreamUploadLimit;
     };
@@ -178,7 +181,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         state: !available ? 'unknown' : !nativeAccount?.authenticated ? 'signed_out' : ['online', 'connected'].includes(nativeAccount.connection) ? 'online' : nativeAccount.connection === 'reconnecting' ? 'connecting' : 'offline',
         loginState: null, daemon: { version: nativeStatus?.version.version ?? '', serverId: nativeStatus?.serverId ?? '', url, mode: upstream.mode,
           ...(supervisor ? { pid: supervisor.inspect().pid ?? undefined, startedAt, restarts24h: restarts.filter(at => at > Date.now() - 86400000).length, dataDir: upstream.managed.dataDir } : {}) },
-        scopes: upstream.requiredScopes, since: startedAt,
+        scopes: upstream.requiredScopes, since: store.loginSince() ?? '',
         cursor: { current: snapshot?.cursor.current ?? '0', acked: snapshot?.cursor.acked ?? '0', newest: snapshot?.cursor.newest ?? '0', retainedFrom: '0' },
         stream: snapshot?.stream ?? { state: 'reconnecting', connectedAt: '', reconnects24h: 0, lastEventAt: '' },
         pipeline: available ? snapshot?.pipeline ?? 'paused' : 'paused' };
@@ -284,6 +287,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           await refreshIdentity(); await updateDeliveries(effective);
           for await (const event of native.watch(after, signal, connected)) {
             streams.activity({ kind: 'upstream', at: event.createdAt, label: event.kind, summary: '', cursor: event.cursor, payload: null });
+            if (['operation.updated', 'account.updated', 'account.connection'].includes(event.kind)) void panel?.client.poke();
             yield event;
           }
         } catch (error) { if (!signal.aborted) available = false; throw error; }
@@ -309,6 +313,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       bootstrapToken: options.bootstrapToken, metrics, needsReview: async () => { const rows = store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items; return toSendDtos(rows,await sendThreadNames(native,rows)); },
       endpointRuntime: id => ({ state: !effective.endpoints.find(ep => ep.id === id)?.enabled ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }),
       runtime: { state, restart, skipToLatest: async () => { await intake!.skipToLatest(); },
+        refresh: refreshIdentity,
+        syncing: () => nativeAccount?.authenticated === true && nativeAccount.contactSyncReady === false,
         refreshAvatar: (id, roomId) => client.resource(`avatars/${encodeURIComponent(id)}/refresh`, { method: 'POST', body: roomId ? { roomId } : {} }),
         avatar: async id => {
           const bytes = await client.resource(`avatars/${encodeURIComponent(id ?? binding.ownUsername)}`, { binary: true }) as Uint8Array;

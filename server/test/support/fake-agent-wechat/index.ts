@@ -415,6 +415,8 @@ export async function createFakeAgentWechat(options: FakeOptions = {}) {
   const address = server.address() as { port: number };
   const control = {
     seed, seedMedia, emit, commitMessage, updateMessage, driveSend, driveJob, driveOperation, setConnection,
+    /** Patch account resource fields (e.g. contactSyncReady) and emit account.updated. */
+    patchAccount: (patch: JsonObject) => { Object.assign(account, patch); emit('account.updated', account); return copy(account); },
     onClose: (listener: () => void) => { closeListeners.add(listener); return () => closeListeners.delete(listener); },
     fault: (fault: Fault) => { faults.push(copy(fault)); },
     clearFaults: () => { faults.length = 0; },

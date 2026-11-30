@@ -95,3 +95,11 @@ export interface PanelStorePort {
   setConversation(native: string, forward: 'default' | 'on' | 'off'): void;
   reviewSend(endpointId: string, callerKey: string, resolution: 'sent' | 'not_sent'): void;
 }
+/** Overview counters and login time (ContractStore implements; the runtime consumes). */
+export interface AccountStatsStorePort {
+  /** Last `hours` hourly buckets ending with the current hour, oldest first, zero-filled. */
+  messageStats(hours: number, now?: Date | number | string): import('./panel-api.ts').MessageBucket[];
+  loginSince(): string | null;
+  /** null clears (logout). */
+  setLoginSince(at: string | null): void;
+}

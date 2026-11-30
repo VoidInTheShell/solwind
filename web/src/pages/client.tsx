@@ -4,49 +4,38 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CopyText, KV, LevelBadge, Loading, Mono, PageHeader, Reconnecting, StateBadge, fmtBytes, fmtNum, fmtTime } from "@/components/common";
 import { UNRESOLVED_META } from "@/lib/labels";
+import { stateLabel } from "@/lib/catalog";
 import { useAuth } from "@/lib/api";
 import { Avatar } from "@/components/badges";
 import { REASON, cancelLogin, clientAction, useBusy, useLive, type LoginStep, type Session } from "@/lib/session";
 import type { Account, Daemon, UpstreamStorage } from "@/lib/types";
-import { LoginQR, useCountdown, useLoginStep } from "@/components/wechat-login";
+import { LoginHint, LoginQR, loginTitle, useLoginDuration, useLoginStep } from "@/components/wechat-login";
 import { cn } from "@/lib/utils";
 
 /** 扫码登录卡：首次登录和重新登录共用。 */
 function LoginCard({ step: sessionStep, relogin, alias }: { step: LoginStep; relogin: boolean; alias?: string }) {
   const { login, step } = useLoginStep(sessionStep);
-  const left = useCountdown(login?.expiresAt);
+  const scanned = ["awaiting_approval", "authenticating", "syncing"].includes(step);
   return (
     <Card className="overflow-hidden">
       <CardContent className="grid gap-6 p-0 sm:grid-cols-[auto_minmax(0,1fr)]">
         <div className="flex flex-col items-center gap-3 border-b bg-muted/30 px-8 py-6 sm:border-r sm:border-b-0">
           <LoginQR step={step} login={login} />
-          <div className="text-xs text-muted-foreground">
-            {step === "awaiting_scan" ? (
-              <>
-                有效期剩余 <Mono className="text-foreground">{left}</Mono>
-              </>
-            ) : step === "awaiting_approval" ? (
-              "确认前不会更换二维码"
-            ) : (
-              "点二维码上的“刷新”重新获取"
-            )}
-          </div>
+          <p className="max-w-48 text-center text-xs text-muted-foreground">
+            <LoginHint step={step} login={login} />
+          </p>
         </div>
         <div className="flex flex-col gap-4 px-6 pb-6 sm:py-6 sm:pl-0">
           <div className="flex flex-wrap items-center gap-2">
-            <StateBadge domain="operation" state={step === "expired" ? "failed" : step} />
+            <StateBadge domain="operation" state={step} />
 
           </div>
-          <h2 className="text-lg font-semibold">
-            {step === "awaiting_scan" && (relogin ? "扫码重新登录" : "用微信扫码登录")}
-            {step === "awaiting_approval" && "请在手机上确认登录"}
-            {step === "expired" && "二维码已过期"}
-          </h2>
+          <h2 className="text-lg font-semibold">{loginTitle(step, relogin)}</h2>
           <ol className="flex flex-col gap-2 text-sm">
             {[
-              ["打开手机微信，点右上角 ＋ → 扫一扫", step !== "awaiting_scan"],
-              ["扫描左侧二维码", step !== "awaiting_scan"],
-              ["在手机上点“登录”", false],
+              ["打开手机微信，点右上角 ＋ → 扫一扫", scanned],
+              ["扫描左侧二维码", scanned],
+              ["在手机上点“登录”", step === "authenticating" || step === "syncing"],
             ].map(([t, done], i) => (
               <li key={i} className="flex items-center gap-2.5">
                 <span className={cn("grid size-5 shrink-0 place-items-center rounded-full text-[11px] font-semibold", done ? "bg-ok text-white" : "bg-muted text-muted-foreground")}>
@@ -63,7 +52,7 @@ function LoginCard({ step: sessionStep, relogin, alias }: { step: LoginStep; rel
             </p>
           )}
           <div className="mt-auto flex flex-wrap gap-2">
-            <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={!login} onClick={() => login && void cancelLogin(login.id)}>
+            <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={!login || step === "syncing"} onClick={() => login && void cancelLogin(login.id)}>
               取消登录
             </Button>
             <a href="#/system?cat=wechat&sec=login" className="inline-flex items-center px-2 text-xs text-primary hover:underline">
@@ -137,7 +126,7 @@ function ReasonCard({ s }: { s: Extract<Session, { kind: "signed_out" }> }) {
 function Onboarding({ step, version }: { step: LoginStep; version?: string }) {
   const steps = [
     { label: "启动微信客户端", sub: `agent-wechat${version ? ` ${version.replace(/^wx /, "")}` : ""} · 已就绪`, state: "done" },
-    { label: "扫码登录微信", sub: step === "awaiting_approval" ? "等待手机确认" : "进行中", state: "current" },
+    { label: "扫码登录微信", sub: step === "awaiting_scan" || step === "expired" ? "进行中" : stateLabel("operation", step), state: "current" },
     { label: "添加 OneBot 端点", sub: "把消息接到 Hermes、MaiBot 等后端", state: "todo" },
   ];
   return (
@@ -176,6 +165,7 @@ function Onboarding({ step, version }: { step: LoginStep; version?: string }) {
 function ProfileCard({ firstLoginDone, account }: { firstLoginDone?: boolean; account: Account | null }) {
   const [confirm, setConfirm] = React.useState(false);
   const { busy, run } = useBusy();
+  const duration = useLoginDuration(account?.since);
   return (
     <>
       {firstLoginDone && (
@@ -204,7 +194,7 @@ function ProfileCard({ firstLoginDone, account }: { firstLoginDone?: boolean; ac
               </span>
               <span>wxid {account ? <CopyText value={account.wxid} /> : "—"}</span>
               <span>OneBot self_id {account ? <CopyText value={String(account.selfId)} /> : "—"}</span>
-              <span>在线自 {fmtTime(account?.since, true)}</span>
+              <span title={account?.since ? `登录于 ${fmtTime(account.since, true)}` : undefined}>{duration ? `已登录 ${duration}` : "登录时间未知"}</span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -586,7 +576,8 @@ export function ClientPage() {
               </CardContent>
             </Card>
           )}
-          {s?.kind === "online" && <ProfileCard firstLoginDone={s.firstLoginDone} account={account} />}
+          {s?.kind === "online" && overview.client.login?.step === "syncing" && <LoginCard step="syncing" relogin={false} />}
+          {s?.kind === "online" && overview.client.login?.step !== "syncing" && <ProfileCard firstLoginDone={s.firstLoginDone} account={account} />}
           {s?.kind === "first_run" && (
             <>
               <Onboarding step={s.step} version={account?.daemon.version} />

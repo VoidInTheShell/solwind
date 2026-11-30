@@ -26,6 +26,7 @@ async function fixture(t: test.TestContext) {
     syncContacts:async () => { calls.push('contacts'); return op; },syncGroups:async () => { calls.push('groups'); return {...op,id:'group_op'}; },
     capabilities:async () => ({mediaUploadMaxBytes:200}),
     threads:async () => ({items:[{id:'thread_fixture',peerId:'wxid_fixture_peer',displayName:'Fixture',kind:'direct',classification:null,lastMessage:null}],nextCursor:null}),
+    contact:async (id: string) => ({id,username:id,relation:'friend'}),
   } as unknown as NativePort,recorder);
   const config = new ConfigStore({dataDir:dir});
   const state: ClientState = {account:null,session:{kind:'first_run',step:'awaiting_scan'},daemon:{kind:'ready'},login:null};
@@ -75,7 +76,7 @@ test('panel config, endpoints, chat sync and real dispatcher identity use contra
   const invoke = await f.request('/api/debug/invoke','POST',{action:'get_status',params:{},as_endpoint:'fixture'}); assert.equal(invoke.status,200);
   const result = await invoke.json(); assert.equal(result.response.retcode,0); assert.equal(result.upstream[0].method,'GET');
   assert.ok(f.calls.includes('{"kind":"endpoint","endpointId":"fixture"}'));
-  assert.equal((await (await f.request('/api/chats?q=1234567890')).json()).total,1);
+  const chats = await (await f.request('/api/chats?q=1234567890')).json(); assert.equal(chats.total,1); assert.equal(chats.items[0].peer,'P01');
   assert.equal((await f.request('/api/chats/thread_fixture','PATCH',{forward:'off'})).status,200);
   assert.equal((await f.request('/api/chats/sync','POST',{})).status,202); assert.ok(f.calls.includes('contacts') && f.calls.includes('groups'));
   const cfg = await (await f.request('/api/config')).json();

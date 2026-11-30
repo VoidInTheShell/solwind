@@ -11,10 +11,12 @@ import type {
   CursorRow, DeliveryRow, EndpointLogRow, EventPostAttemptRow,
   IdMapRow, InboundDelivery, MessageMapRow, OutboxRow,
   PanelStorePort, PeerKind, SendIntentRow, StoreBinding, StorePage,
-  StorePageQuery, StorePort,
+  StorePageQuery, StorePort, AccountStatsStorePort,
 } from '../contract/store.ts';
 
 const SCHEMA_SQL = readFileSync(new URL('../contract/schema.sql', import.meta.url), 'utf8');
+const MESSAGE_STATS_SQL = /CREATE TABLE message_stats \([^;]*;/.exec(SCHEMA_SQL)![0];
+const HOUR_MS = 3_600_000;
 
 export const PEER_ID_MIN = 1_000_000_000;
 export const PEER_ID_MAX = 2_147_483_646; // [10^9, 2^31 - 1)
@@ -304,7 +306,7 @@ function mapDeliveryRow(row: Record<string, unknown>): DeliveryRow {
  * Contract v1 SQLite store implementing StorePort and PanelStorePort.
  * Single process per database, synchronous transactions, no network effects.
  */
-export class ContractStore implements StorePort, PanelStorePort {
+export class ContractStore implements StorePort, PanelStorePort, AccountStatsStorePort {
   #db: DatabaseSync | undefined;
   #lockPath: string;
   #lockStat: Stats | undefined;
@@ -369,6 +371,10 @@ export class ContractStore implements StorePort, PanelStorePort {
       );
       if (!hasMetadata) {
         this.#db.exec(SCHEMA_SQL);
+      }
+      // Databases created before message_stats existed get the table on open (same schema version).
+      if (!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_stats'").get()) {
+        this.#db.exec(MESSAGE_STATS_SQL);
       }
 
       this.#db.exec('BEGIN IMMEDIATE');
@@ -601,6 +607,27 @@ export class ContractStore implements StorePort, PanelStorePort {
     return { eventsOut24h: Number(counts.events ?? 0), actions24h: Number(counts.actions ?? 0), failed24h: Number(counts.failed ?? 0), lastEventAt: counts.last as string | null };
   }
 
+  messageStats(hours: number, now?: Date | number | string): import('../contract/panel-api.ts').MessageBucket[] {
+    const nowMs = Date.parse(now === undefined ? this.#nowIso() : toIsoTimestamp(now));
+    const last = nowMs - nowMs % HOUR_MS, first = last - (hours - 1) * HOUR_MS;
+    const rows = new Map(this.#dbOrThrow().prepare('SELECT bucket_hour, inbound, outbound FROM message_stats WHERE bucket_hour >= ? AND bucket_hour <= ?')
+      .all(new Date(first).toISOString(), new Date(last).toISOString()).map(row => [row.bucket_hour as string, row]));
+    return Array.from({ length: hours }, (_, i) => {
+      const at = new Date(first + i * HOUR_MS).toISOString(), row = rows.get(at);
+      return { at, inbound: Number(row?.inbound ?? 0), outbound: Number(row?.outbound ?? 0) };
+    });
+  }
+
+  loginSince(): string | null {
+    return (this.#dbOrThrow().prepare("SELECT value FROM metadata WHERE key='login_since'").get()?.value as string | undefined) ?? null;
+  }
+
+  setLoginSince(at: string | null): void {
+    const db = this.#dbOrThrow();
+    if (at === null) db.prepare("DELETE FROM metadata WHERE key='login_since'").run();
+    else db.prepare("INSERT INTO metadata (key, value) VALUES ('login_since', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(toIsoTimestamp(at));
+  }
+
   runtimeMetrics(cursor?: { current: string; newest: string }): import('../contract/panel-api.ts').Metrics {
     const db = this.#dbOrThrow();
     const count = (sql: string) => Number(db.prepare(sql).get()!.n);
@@ -611,7 +638,8 @@ export class ContractStore implements StorePort, PanelStorePort {
       needsReview: count("SELECT count(*) n FROM send_intents s WHERE state = 'needs_review' AND NOT EXISTS (SELECT 1 FROM send_reviews r WHERE r.endpoint_id=s.endpoint_id AND r.caller_key=s.caller_key)"),
       idMap: { users: count("SELECT count(*) n FROM id_map WHERE kind = 'user'"), groups: count("SELECT count(*) n FROM id_map WHERE kind = 'group'"), messages: count('SELECT count(*) n FROM message_map') },
       storage: { dbMB: Number(db.prepare('PRAGMA page_count').get()!.page_count) * Number(db.prepare('PRAGMA page_size').get()!.page_size) / 1048576, mediaCacheMB: 0, mediaCacheLimitMB: 0 },
-      lagEvents: cursor ? Number(BigInt(cursor.newest) - BigInt(cursor.current)) : 0 };
+      lagEvents: cursor ? Number(BigInt(cursor.newest) - BigInt(cursor.current)) : 0,
+      hourly: this.messageStats(24) };
   }
 
   hashSalt(): string {
@@ -851,6 +879,9 @@ export class ContractStore implements StorePort, PanelStorePort {
           )
       `).run(postCutoffIso).changes);
 
+      db.prepare('DELETE FROM message_stats WHERE bucket_hour < ?')
+        .run(new Date(nowMs - this.#messageRetentionDays * DAY_MS).toISOString());
+
       return { messages, outbox, sendIntents, postAttempts };
     });
   }
@@ -916,6 +947,16 @@ export class ContractStore implements StorePort, PanelStorePort {
           VALUES (?, 'default', ?)
           ON CONFLICT(native) DO UPDATE SET last_inbound_at = excluded.last_inbound_at
         `).run(eventData.threadId, inboundAt);
+      }
+
+      if (event.kind === 'message.committed' && (eventData?.direction === 'incoming' || eventData?.direction === 'outgoing')) {
+        const createdMs = Date.parse(toIsoTimestamp(event.createdAt));
+        if (createdMs > Date.parse(nowIso) - this.#messageRetentionDays * DAY_MS) {
+          const column = eventData.direction === 'incoming' ? 'inbound' : 'outbound';
+          db.prepare(`INSERT INTO message_stats (bucket_hour, ${column}) VALUES (?, 1)
+            ON CONFLICT(bucket_hour) DO UPDATE SET ${column} = ${column} + 1`)
+            .run(new Date(createdMs - createdMs % HOUR_MS).toISOString());
+        }
       }
 
       const insertOutbox = db.prepare(`

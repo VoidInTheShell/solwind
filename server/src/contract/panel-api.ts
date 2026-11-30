@@ -22,6 +22,8 @@ export interface Account {
     dataDir?: string;
   };
   scopes: string[];
+  /** When this login began: first observed authenticated + online after a signed-out or first-run
+   * state. Persisted in store metadata (survives restarts), cleared on logout; "" when not logged in. */
   since: string;
   cursor: { current: string; acked: string; newest: string; retainedFrom: string };
   /** SSE 事件流连接本身（与游标分开：落后 0 但长时间无事件也要能看出来） */
@@ -150,7 +152,11 @@ export interface EndpointLog {
   ms?: number;
 }
 
-export type LoginStep = "awaiting_scan" | "awaiting_approval" | "expired";
+/** Upstream login operation states mapped once in panel/client.ts:
+ * starting = queued/starting/submitting or no QR yet; authenticating = authenticating/resuming/running
+ * (phone confirmed); syncing = login succeeded, initial contact/group sync not done yet;
+ * expired = expired/failed/rejected/cancelled/needs_login (see LoginAttempt.reason). */
+export type LoginStep = "starting" | "awaiting_scan" | "awaiting_approval" | "authenticating" | "syncing" | "expired";
 
 export type SignOutReason = "auth_required" | "panel_logout" | "external_logout";
 
@@ -228,7 +234,12 @@ export interface Metrics {
   idMap: { users: number; groups: number; messages: number };
   storage: { dbMB: number; mediaCacheMB: number; mediaCacheLimitMB: number };
   lagEvents: number;
+  /** Messages per hour, the last 24 hourly buckets oldest first (zero-filled; `at` = bucket start).
+   * Counted from message.committed at intake commit by direction (incoming / outgoing, which
+   * includes messages sent by solwind and by the phone). */
+  hourly: MessageBucket[];
 }
+export interface MessageBucket { at: string; inbound: number; outbound: number }
 /** Session DTO describes WeChat login, PanelSession describes the administrator cookie. */
 export interface PanelSession {
   initialized: boolean; authenticated: boolean; managed: boolean;
@@ -274,6 +285,9 @@ export interface EndpointEditor {
 }
 export interface LoginAttempt {
   id: string; generation: number; expiresAt: string | null; step: LoginStep;
+  /** step=expired only: upstream reason code (e.g. operation_expired, attempt_deadline,
+   * login_poll_failed) or the terminal state itself (expired/failed/rejected/cancelled/needs_login). */
+  reason?: string;
   /** Panel-local URL, never the upstream bearer URL. */
   qrUrl: string; session: Session;
 }
