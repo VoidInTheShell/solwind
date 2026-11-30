@@ -51,20 +51,47 @@ function hue(s: string) {
   return h;
 }
 
-export function Avatar({ name, size = "md", self, className }: { name: string; size?: "sm" | "md" | "lg"; self?: boolean; className?: string }) {
+/** 头像加载失败的 id 记一分钟（服务端同样记一分钟后再向上游取），期间直接显示首字。 */
+const avatarMiss = new Map<string, number>();
+const AVATAR_RETRY_MS = 60_000;
+
+/**
+ * 头像：有原生 id 时显示真实头像（GET /api/avatars/:native，群成员带 room），
+ * 图片到达前和取不到时显示首字。尺寸和形状不变。
+ */
+export function Avatar({ name, native, room, size = "md", self, className }: { name: string; native?: string; room?: string; size?: "sm" | "md" | "lg"; self?: boolean; className?: string }) {
   const h = hue(name);
+  const src = native ? `/api/avatars/${encodeURIComponent(native)}${room ? `?room=${encodeURIComponent(room)}` : ""}` : undefined;
+  const missed = src !== undefined && Date.now() - (avatarMiss.get(src) ?? -Infinity) < AVATAR_RETRY_MS;
+  const [state, setState] = React.useState<"loading" | "ok" | "failed">("loading");
+  React.useEffect(() => setState("loading"), [src]);
+  const showImg = src !== undefined && !missed && state !== "failed";
   return (
     <span
       aria-hidden
       className={cn(
-        "grid shrink-0 place-items-center rounded-lg font-semibold",
+        "relative grid shrink-0 place-items-center overflow-hidden rounded-lg font-semibold",
         { sm: "size-9 text-sm", md: "size-10 text-sm", lg: "size-14 text-xl rounded-xl" }[size],
         self && "bg-primary text-primary-foreground",
         className,
       )}
       style={self ? undefined : { background: `oklch(0.92 0.05 ${h})`, color: `oklch(0.42 0.11 ${h})` }}
     >
-      {[...name][0]}
+      {state !== "ok" || !showImg ? [...name][0] : null}
+      {showImg && (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          className={cn("absolute inset-0 size-full object-cover", state !== "ok" && "invisible")}
+          onLoad={() => setState("ok")}
+          onError={() => {
+            avatarMiss.set(src, Date.now());
+            setState("failed");
+          }}
+        />
+      )}
     </span>
   );
 }

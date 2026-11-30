@@ -219,7 +219,7 @@ export function WechatAccountCard({ className }: { className?: string }) {
     body = (
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
-          <Avatar name={account?.nickname || "微信"} size="lg" self />
+          <Avatar name={account?.nickname || "微信"} native={account?.wxid || undefined} size="lg" self />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-base font-semibold">{account?.nickname || "—"}</span>

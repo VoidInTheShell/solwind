@@ -192,7 +192,7 @@ function ProfileCard({ firstLoginDone, account }: { firstLoginDone?: boolean; ac
       )}
       <Card>
         <CardContent className="flex flex-col gap-4 pt-4 sm:flex-row sm:items-center">
-          <Avatar name={account?.nickname || "微信"} size="lg" self />
+          <Avatar name={account?.nickname || "微信"} native={account?.wxid || undefined} size="lg" self />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold">{account?.nickname || "—"}</h2>

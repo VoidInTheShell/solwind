@@ -20,6 +20,7 @@ import { PanelStreams } from './streams.ts';
 import { toEndpointDto, toEndpointLogDto, classifyPeerAndThread, toSendDtos, sendThreadNames } from './dto-mapper.ts';
 import type { EndpointRuntimeSnapshot } from './dto-mapper.ts';
 import { DEBUG_ACTIONS, UpstreamCallRecorder } from './debug-actions.ts';
+import { AvatarCache } from './avatar.ts';
 import { streamDebugUpload } from './multipart.ts';
 
 export interface PanelOptions {
@@ -28,6 +29,8 @@ export interface PanelOptions {
   metrics: () => Metrics | Promise<Metrics>;
   needsReview: () => Overview['needsReview'] | Promise<Overview['needsReview']>;
   messageRows?: () => Message[];
+  /** Endpoint id that sent each outgoing message (by OneBot message number); 'panel' = debug page. */
+  messageSenders?: (nums: number[]) => Map<number, string>;
   mediaLink?: (id: string, kind: NonNullable<Message['media']>['kind']) => string;
   sendStatus?: (endpoint: string, key: string) => Promise<SendStatusResult>;
   cancelSend?: (endpoint: string, key: string) => Promise<void>;
@@ -132,18 +135,27 @@ export async function startPanel(options: PanelOptions) {
     const rows = store.sendIntents({offset:0,limit:Number.MAX_SAFE_INTEGER,endpointId:row.endpoint}).items.filter(r => r.caller_key === key);
     return {idempotency_key:key,state:row.state,needs_review:row.state === 'needs_review',parts:rows.map(r => ({key:r.key,state:r.state}))};
   };
-  /** One panel row as GET /api/messages serves it; the state stream pushes the same shape. */
-  const panelRow = (m: Message): Message | undefined => {
-    if (!config.getGlobal('messageLog.recordOutbound') && m.direction === 'outgoing') return undefined;
-    const linked = m.media?.kind && options.mediaLink ? {...m,media:{...m.media,url:options.mediaLink(m.id,m.media.kind)}} : m;
-    return messageDeliveries(config.getGlobal('messageLog.includeBody') ? {...linked} : {...linked,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store);
+  /** Panel rows as GET /api/messages serves them; the state stream pushes the same shape. */
+  const panelRows = (rows: Message[]): Message[] => {
+    const outbound = config.getGlobal('messageLog.recordOutbound');
+    rows = rows.filter(m => outbound || m.direction !== 'outgoing');
+    const senders = options.messageSenders?.(rows.filter(m => m.direction === 'outgoing').map(m => m.num)) ?? new Map<number,string>();
+    return rows.map(m => {
+      const linked = m.media?.kind && options.mediaLink ? {...m,media:{...m.media,url:options.mediaLink(m.id,m.media.kind)}} : m;
+      const sender = senders.get(m.num);
+      const source: Message['source'] = sender === undefined ? undefined : sender === 'panel' ? {kind:'panel',name:'面板调试'}
+        : {kind:'endpoint',endpoint:sender,name:config.getEndpoint(sender)?.['endpoints[].name'] || sender};
+      const row = {...linked,...(source ? {source}:{})};
+      return messageDeliveries(config.getGlobal('messageLog.includeBody') ? row : {...row,body:'',link:undefined,quote:undefined,forward:undefined,location:undefined},config.getGlobal('upstream.accountId'),store);
+    });
   };
-  const messages = () => config.getGlobal('messageLog.enabled') ? (options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId')))
-    .flatMap(m => panelRow(m) ?? []) : [];
+  const messages = () => config.getGlobal('messageLog.enabled') ? panelRows(options.messageRows?.() ?? store.panelMessages(config.getGlobal('upstream.accountId'))) : [];
+  const avatars = new AvatarCache({ load: native => options.runtime.avatar(native),
+    refresh: options.runtime.refreshAvatar ? (native,room) => options.runtime.refreshAvatar!(native,room) : undefined });
   /** Called by the runtime after a projection is recorded or updated and its outbox rows are committed. */
   const publishMessage = (m: Message) => {
     if (!streams.stateSubscribers || !config.getGlobal('messageLog.enabled')) return;
-    const row = panelRow(m); if (row) streams.state({ event: 'message', data: row });
+    for (const row of panelRows([m])) streams.state({ event: 'message', data: row });
   };
   let boundPort = port;
   const sessionBody = (req: IncomingMessage) => {
@@ -244,6 +256,15 @@ export async function startPanel(options: PanelOptions) {
         if (path.endsWith('/qr') && (!Number.isSafeInteger(generation) || generation < 1)) fail('invalid_request',400);
         const binary = path.endsWith('/qr') ? await client.qr(text(u.searchParams.get('attemptId'),'attemptId'),generation) : await options.runtime.avatar(u.searchParams.get('native') ?? undefined);
         res.writeHead(200,{ 'Content-Type':binary.contentType }); return res.end(binary.bytes);
+      }
+      const avatar = /^\/api\/avatars\/([^/]+)$/.exec(path);
+      if (avatar) {
+        const room = u.searchParams.get('room') || undefined;
+        const hit = await avatars.get(decodeURIComponent(avatar[1]),room);
+        if (!hit) { res.setHeader('Cache-Control',`private, max-age=${avatars.missTtlMs/1000}`); fail('avatar_unavailable',404); }
+        const headers = { 'Cache-Control':`private, max-age=${avatars.ttlMs/1000}`, ETag:hit.etag };
+        if (req.headers['if-none-match'] === hit.etag) { res.writeHead(304,headers); return res.end(); }
+        res.writeHead(200,{ ...headers,'Content-Type':hit.contentType,'Content-Length':hit.bytes.length }); return res.end(hit.bytes);
       }
       const ep = /^\/api\/endpoints\/([^/]+)(\/logs)?$/.exec(path);
       if (ep) {

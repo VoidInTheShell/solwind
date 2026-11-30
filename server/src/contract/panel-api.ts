@@ -90,6 +90,9 @@ export interface Message {
   unsupported?: { type: string; app?: string };
   recalledBy?: string;
   deliveries: Delivery[];
+  /** Outgoing message sent through solwind: the OneBot endpoint (by its current name) or the
+   * panel debug page. Absent for messages sent from the phone or other devices. */
+  source?: { kind: "endpoint" | "panel"; endpoint?: string; name: string };
 }
 
 export interface Send {
@@ -330,6 +333,10 @@ export interface PanelRoutes {
   'POST /api/client/login/cancel': Route<None, { attemptId: string }, ClientState>;
   'GET /api/client/login/qr': Route<{ attemptId: string; generation: number }, never, BinaryResponse>;
   'GET /api/client/avatar': Route<{ native?: string }, never, BinaryResponse>;
+  /** Cached avatar of any contact or group (own account included). Same-origin, panel cookie,
+   * Cache-Control + ETag (If-None-Match → 304). `room` = group context for a member avatar.
+   * Not cached upstream yet → 404 avatar_unavailable (the panel falls back to initials). */
+  'GET /api/avatars/:native': Route<{ room?: string }, never, BinaryResponse, 200 | 304>;
   'GET /api/endpoints': Route<None, never, Endpoint[]>;
   'GET /api/endpoints/:id': Route<None, never, EndpointEditor>;
   'POST /api/endpoints': Route<None, { values: ValuePatch<EndpointKey> }, EndpointEditor, 201>;

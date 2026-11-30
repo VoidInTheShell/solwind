@@ -135,7 +135,7 @@ export function ChatsPage() {
       sort: (c) => c.name,
       cell: (c) => (
         <div className="flex items-center gap-3">
-          <Avatar name={c.name} size="sm" />
+          <Avatar name={c.name} native={c.id} size="sm" />
           <div className="min-w-0">
             <div className="truncate font-medium">{c.name}</div>
             <div className="mt-0.5 flex gap-1">

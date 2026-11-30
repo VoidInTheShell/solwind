@@ -79,6 +79,21 @@ export async function startSolwind(options: RuntimeOptions = {}) {
   let ownProfile: { nickname: string; alias: string } | undefined;
   let available = false, uploadLimit = effective.media.upload.maxBytes, upstreamUploadLimit = 0;
   const binding: StoreBinding = store.binding() ?? { serverId: '', accountId: effective.upstream.accountId, ownUsername: '' };
+  /** Re-push a recorded panel row (delivery outcome changed, send intent settled). */
+  const pushMessage = (native: string) => {
+    if (!panel || !streams.stateSubscribers || !effective.messageLog.enabled) return;
+    const m = effective.messageLog.persist ? store.panelMessage(binding.accountId, native) : messageRing.get(native);
+    if (m) panel.publishMessage(m);
+  };
+  // A send intent learns its message number when the dispatcher records the upstream result. If the
+  // outgoing message.committed was projected first, re-push it so the panel shows its source.
+  const updateSend = store.updateSend.bind(store);
+  store.updateSend = (endpointId, key, patch) => {
+    updateSend(endpointId, key, patch);
+    if (patch.message_num == null) return;
+    try { const row = store.nativeMessage(patch.message_num); if (row) pushMessage(row.native); }
+    catch { log('message_push_failed', 'warn'); }
+  };
   const startedAt = new Date().toISOString();
   const restarts: number[] = [];
   let restarting: Promise<void> | undefined;
@@ -144,7 +159,11 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       upstreamUploadLimit = caps.mediaUploadMaxBytes;
       uploadLimit = effective.media.upload.maxBytes || upstreamUploadLimit;
     };
-    await refreshIdentity().catch(() => { log('daemon_unavailable', 'warn'); });
+    // Managed: the bundled daemon answers only after the supervisor reports ready; calling it
+    // earlier just logs daemon_unavailable/intake_error once. Start identity/intake/polling then.
+    let daemonSettled = !supervisor;
+    const daemonStarted = supervisor ? supervisor.ready.then(() => true, () => { log('daemon_unavailable', 'error'); return false; }) : Promise.resolve(true);
+    if (!supervisor) await refreshIdentity().catch(() => { log('daemon_unavailable', 'warn'); });
     const metrics = (): Metrics => store.runtimeMetrics(intake?.snapshot().cursor);
     observables = () => ({ 'upstream.managed.process': supervisor?.inspect(), 'upstream.account.state': available ? nativeAccount?.connection : 'unknown',
       'upstream.sse.state': intake?.snapshot().stream, 'upstream.cursorExpired': intake?.state === 'cursor_expired',
@@ -208,6 +227,10 @@ export async function startSolwind(options: RuntimeOptions = {}) {
             log('endpoint_delivery_' + outcome);
             store.appendEndpointLog({ endpoint_id: endpoint, at: new Date().toISOString(), kind: 'event', name: 'delivery', summary: outcome, result: outcome === 'accepted' ? 'ok' : outcome === 'not_sent' ? 'pending' : outcome === 'unknown' ? 'unknown' : 'failed', detail: null, ms: null, cursor, send_key: null });
             streams.activity({ kind: 'event', at: new Date().toISOString(), endpoint, cursor, label: 'delivery', summary: outcome, ok: outcome === 'accepted', payload: null });
+            if (streams.stateSubscribers && outcome !== 'not_sent') {
+              try { for (const row of store.deliveryMessages(endpoint, cursor)) pushMessage(row.message_native); }
+              catch { log('message_push_failed', 'warn'); }
+            }
           } });
         deliveries.set(ep.id, { config: structuredClone(ep), delivery, selfId, payloadLimit: ep.maxPayloadBytes || Math.ceil(uploadLimit * 1.4) + 65536 });
       }
@@ -273,6 +296,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     await updateDeliveries(effective);
     panel = await startPanel({ publicOrigin: panelPublicOrigin(effective.media.proxy.publicBaseUrl,config.snapshot().automatic?.['media.proxy.publicBaseUrl']?.value),
       mediaLink: (id,kind) => media.link({messageId:id,kind:kind!}), dataDir: root, config, native, dispatcher, store, recorder, streams, mediaRoute: (req, res) => media.route(req, res),
+      messageSenders: nums => store.sendEndpoints(nums),
       messageRows: () => effective.messageLog.persist ? store.panelMessages(binding.accountId).slice(0,effective.messageLog.maxEntries) : [...messageRing.values()].reverse().slice(0,effective.messageLog.maxEntries),
       sendStatus: (endpoint,key) => actions.inspect(endpoint,key),
       cancelSend: async (endpoint,key) => {
@@ -285,6 +309,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
       bootstrapToken: options.bootstrapToken, metrics, needsReview: async () => { const rows = store.sendIntents({ state: 'needs_review', offset: 0, limit: 100 }).items; return toSendDtos(rows,await sendThreadNames(native,rows)); },
       endpointRuntime: id => ({ state: !effective.endpoints.find(ep => ep.id === id)?.enabled ? 'disabled' : deliveries.has(id) ? 'running' : 'error', clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) }),
       runtime: { state, restart, skipToLatest: async () => { await intake!.skipToLatest(); },
+        refreshAvatar: (id, roomId) => client.resource(`avatars/${encodeURIComponent(id)}/refresh`, { method: 'POST', body: roomId ? { roomId } : {} }),
         avatar: async id => {
           const bytes = await client.resource(`avatars/${encodeURIComponent(id ?? binding.ownUsername)}`, { binary: true }) as Uint8Array;
           const buffer = Buffer.from(bytes); const contentType = buffer[0] === 137 ? 'image/png' : buffer[0] === 255 ? 'image/jpeg' : buffer[0] === 71 ? 'image/gif' : 'image/webp';
@@ -292,11 +317,11 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         } } });
     effective.media.proxy.publicBaseUrl = config.gatewayConfig().media.proxy.publicBaseUrl;
     media.config.proxy.publicBaseUrl = effective.media.proxy.publicBaseUrl.replace(/\/media\/?$/, "");
-    void intake.start();
+    void daemonStarted.then(() => { daemonSettled = true; if (!closed) void intake!.start(); });
     let polling = false;
     let pollWork: Promise<void> | undefined;
     const poll = setInterval(() => {
-      if (polling || closed) return;
+      if (polling || closed || !daemonSettled) return;
       polling = true;
       pollWork = (async () => {
         try { await refreshIdentity(); await updateDeliveries(effective); }

@@ -1468,6 +1468,25 @@ export class ContractStore implements StorePort, PanelStorePort {
     return { items, total };
   }
 
+  /** Read model: which endpoint ('panel' = debug page) sent each OneBot message number. */
+  sendEndpoints(messageNums: number[]): Map<number, string> {
+    const result = new Map<number, string>();
+    if (!messageNums.length) return result;
+    const db = this.#dbOrThrow();
+    for (let i = 0; i < messageNums.length; i += 500) {
+      const chunk = messageNums.slice(i, i + 500);
+      for (const row of db.prepare(`SELECT message_num, endpoint_id FROM send_intents WHERE message_num IN (${chunk.map(() => '?').join(',')})`).all(...chunk))
+        result.set(row.message_num as number, row.endpoint_id as string);
+    }
+    return result;
+  }
+
+  /** Read model: messages whose delivery to this endpoint came from the event at `cursor`. */
+  deliveryMessages(endpointId: string, cursor: string): { account_id: string; message_native: string }[] {
+    return this.#dbOrThrow().prepare('SELECT DISTINCT account_id, message_native FROM deliveries WHERE endpoint_id = ? AND cursor = ?')
+      .all(endpointId, cursor).map(row => ({ account_id: row.account_id as string, message_native: row.message_native as string }));
+  }
+
   deliveries(accountId: string, messageNative: string): DeliveryRow[] {
     const db = this.#dbOrThrow();
     const acc = accountId;

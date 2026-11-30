@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ManagerError } from '../runtime/private-files.ts';
 
 const invalid = () => { throw new ManagerError('native_invalid_response', 502); };
@@ -39,4 +40,52 @@ export function safeAvatar(bytes: Buffer, contentType: string | null | undefined
   }
   if (!width || !height || width > 2048 || height > 2048 || width * height > 4_194_304) invalid();
   return { bytes, contentType: type };
+}
+
+export interface CachedAvatar { bytes: Buffer; contentType: string; etag: string }
+interface AvatarCacheOptions {
+  load: (native: string) => Promise<{ bytes: Uint8Array; contentType: string }>;
+  /** Asks upstream to fetch a missing avatar (group context for members); fire-and-forget. */
+  refresh?: (native: string, room?: string) => Promise<unknown>;
+  maxEntries?: number; ttlMs?: number; missTtlMs?: number;
+}
+/** Bounded in-process avatar cache behind GET /api/avatars/:native. A miss (not cached upstream,
+ * daemon down, unusable image) is remembered briefly and triggers one upstream refresh per id. */
+export class AvatarCache {
+  readonly ttlMs: number; readonly missTtlMs: number;
+  #entries = new Map<string, { at: number; value: CachedAvatar | null }>();
+  #loading = new Map<string, Promise<CachedAvatar | null>>();
+  #refreshed = new Set<string>();
+  #options: AvatarCacheOptions; #max: number;
+  constructor(options: AvatarCacheOptions) {
+    this.#options = options; this.#max = options.maxEntries ?? 1000;
+    this.ttlMs = options.ttlMs ?? 600_000; this.missTtlMs = options.missTtlMs ?? 60_000;
+  }
+  async get(native: string, room?: string): Promise<CachedAvatar | null> {
+    const hit = this.#entries.get(native);
+    if (hit && Date.now() - hit.at < (hit.value ? this.ttlMs : this.missTtlMs)) return hit.value;
+    let loading = this.#loading.get(native);
+    if (!loading) {
+      loading = this.#load(native, room).finally(() => this.#loading.delete(native));
+      this.#loading.set(native, loading);
+    }
+    return loading;
+  }
+  async #load(native: string, room?: string): Promise<CachedAvatar | null> {
+    let value: CachedAvatar | null = null;
+    try {
+      const raw = await this.#options.load(native); // runtime.avatar already passed safeAvatar
+      const bytes = Buffer.from(raw.bytes);
+      value = { bytes, contentType: raw.contentType, etag: `"${createHash('sha1').update(bytes).digest('base64url').slice(0, 16)}"` };
+    } catch {
+      if (this.#options.refresh && !this.#refreshed.has(native)) {
+        if (this.#refreshed.size >= this.#max * 4) this.#refreshed.clear();
+        this.#refreshed.add(native);
+        void this.#options.refresh(native, room).catch(() => {});
+      }
+    }
+    this.#entries.delete(native); this.#entries.set(native, { at: Date.now(), value });
+    while (this.#entries.size > this.#max) this.#entries.delete(this.#entries.keys().next().value!);
+    return value;
+  }
 }

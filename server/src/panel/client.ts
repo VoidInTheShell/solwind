@@ -9,6 +9,8 @@ export interface ClientRuntime {
   restart(): Promise<void>;
   skipToLatest(): Promise<void>;
   avatar(native?: string): Promise<BinaryResponse>;
+  /** Asks upstream to fetch a contact's latest avatar; `roomId` is the group context for a member. */
+  refreshAvatar?(native: string, roomId?: string): Promise<unknown>;
 }
 export class PanelClient {
   native: NativePort; config: ConfigStore; runtime: ClientRuntime;

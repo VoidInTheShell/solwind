@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 import { startPanel } from '../../../src/panel/server.ts';
 import { ConfigStore } from '../../../src/config/store.ts';
 import { UpstreamCallRecorder, traceNativePort } from '../../../src/panel/debug-actions.ts';
@@ -86,6 +87,12 @@ add({ id: 'msg_fixture_sys', at: ago(10), kind: 'M19', thread: thread(T.g), send
 add({ id: 'msg_fixture_recall', at: ago(8), kind: 'M21', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: '', recalledBy: 'wxid_fixture_peer02' });
 add({ id: 'msg_fixture_unsup', at: ago(6), kind: 'M99', thread: thread(T.a), sender: sender(S.a), direction: 'incoming', body: '[未知消息]', unsupported: { type: '49', app: '2000' } });
 add({ id: 'msg_fixture_out', at: ago(4), kind: 'M01', thread: thread(T.a), sender: { id: 'wxid_fixture_self', num: 1234567890, name: '示例机器人', peer: 'P01' }, direction: 'outgoing', body: '这是本账号发出的示例消息', deliveries: [] });
+// Outgoing messages sent through solwind (C5 source label): endpoint 'fixture' (named MaiBot) or the panel debug page.
+const self = { id: 'wxid_fixture_self', num: 1234567890, name: '示例机器人', peer: 'P01' };
+const senders = new Map<number, string>();
+add({ id: 'msg_fixture_out_bot', at: ago(3), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: '这是 MaiBot 经 OneBot 端点发出的示例回复', deliveries: [] });
+add({ id: 'msg_fixture_out_panel', at: ago(2), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: '这是面板调试页发出的示例消息', deliveries: [] });
+senders.set(numOf('msg_fixture_out_bot'), 'fixture'); senders.set(numOf('msg_fixture_out_panel'), 'panel');
 let liveSeq = 0;
 // Retained OneBot payloads: only some messages still have one (others: outbox already settled/cleaned).
 const events = new Map<string, OneBotEvent>();
@@ -154,6 +161,18 @@ const native = traceNativePort({
 } as unknown as NativePort, recorder);
 
 const config = new ConfigStore({ dataDir: dir });
+await config.createEndpoint({ 'endpoints[].id': 'fixture', 'endpoints[].name': 'MaiBot', 'endpoints[].type': 'httpPost', 'endpoints[].url': 'http://127.0.0.1:9/' });
+
+/** Synthetic avatar: a solid 8×8 PNG whose colour derives from the id. Ids ending in an odd digit
+ * have no cached avatar (404 → initials), like an upstream contact whose picture was never fetched. */
+function avatarPng(id: string) {
+  if (/[13579]$/.test(id)) throw Object.assign(new Error('not cached'), { status: 404 });
+  const h = [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const chunk = (type: string, data: Buffer) => { const body = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4); return out; };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(8, 0); ihdr.writeUInt32BE(8, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: 8 }, () => [h & 255, (h >> 8) & 255, (h >> 16) & 255]).flat())]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(Array(8).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
+}
 const conversations: { native: string; forward: 'default' | 'on' | 'off'; last_inbound_at: null }[] = [];
 const metrics = (): Metrics => ({ inbound24h: 12, forwarded24h: 9, filtered24h: 3, outbound24h: 4, needsReview: needsReviewSends().length, failed24h: 0, idMap: { users: 31, groups: 2, messages: 12 }, storage: { dbMB: 1.2, mediaCacheMB: 0, mediaCacheLimitMB: 2048 }, lagEvents: 2 });
 
@@ -176,7 +195,8 @@ const panel = await startPanel({
     state: async () => structuredClone(state),
     restart: async () => { setDaemon({ kind: 'starting' }); setTimeout(() => setDaemon({ kind: 'ready' }), 2000); },
     skipToLatest: async () => { if (state.account) state.account.pipeline = 'running'; publish(); },
-    avatar: async () => ({ bytes: PNG, contentType: 'image/png' }),
+    avatar: async (id) => ({ bytes: avatarPng(id ?? 'wxid_fixture_self'), contentType: 'image/png' }),
+    refreshAvatar: async (id, room) => { console.log(`avatar refresh requested: ${id}${room ? ` (room ${room})` : ''}`); },
   },
   metrics, needsReview: () => needsReviewSends(),
   mediaLink: (id, kind) => `http://127.0.0.1:${port}/media/fixture_${kind}_${encodeURIComponent(id)}`,
@@ -190,6 +210,7 @@ const panel = await startPanel({
     if (!parts.every((p) => p.state === 'queued')) throw Object.assign(new Error('refused'), { status: 409, code: 'send_not_cancellable', upstreamMessage: '这条发送已经交给微信处理，不能再取消。' });
     for (const p of parts) p.state = 'cancelled';
   },
+  messageSenders: (nums) => new Map(nums.flatMap((n) => (senders.has(n) ? [[n, senders.get(n)!] as const] : []))),
   endpointRuntime: (id) => ({ state: config.getEndpoint(id)?.['endpoints[].enabled'] ? 'connected' : 'disabled', clients: 1, outbox: { pending: 0, bytes: 0 } }),
 });
 
@@ -214,7 +235,7 @@ function loginStep(next: string) {
 
 const HELP = `scenarios: online | first_run | signed_out | kicked | disconnected | reconnecting | unknown
   daemon-starting | daemon-restarting | daemon-stopped | daemon-ready
-  scan | approve | expire | cursor-expired | review | message | recall | log-off | sync-fail | log | activity | help`;
+  scan | approve | expire | cursor-expired | review | message | outbound | delivered | recall | log-off | sync-fail | log | activity | help`;
 const scenarios: Record<string, () => void> = {
   online: () => { setDaemon({ kind: 'ready' }); setSession({ kind: 'online' }); },
   first_run: () => { state.account = null; setSession({ kind: 'first_run', step: 'awaiting_scan' }); },
@@ -233,6 +254,8 @@ const scenarios: Record<string, () => void> = {
   'cursor-expired': () => { if (state.account) state.account.pipeline = 'cursor_expired'; publish(); },
   review: () => { const key = `k-review-${Date.now()}`; intent(key, 0, 'needs_review', 0, { failure_detail: '提交后连接中断，结果未知。' }); const s = needsReviewSends().find((x) => x.id.endsWith(key)); if (s) panel.streams.state({ event: 'send', data: s }); publish(); },
   message: () => { liveSeq++; add({ id: `msg_fixture_live${liveSeq}`, at: now(), kind: 'M01', thread: thread(T.g), sender: sender(S.b), direction: 'incoming', body: `新到的示例消息 ${liveSeq}` }); panel.publishMessage(messages[messages.length - 1]); console.log('added message (pushed)'); },
+  outbound: () => { liveSeq++; const id = `msg_fixture_live_out${liveSeq}`; add({ id, at: now(), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: `MaiBot 的实时回复 ${liveSeq}`, deliveries: [] }); senders.set(numOf(id), 'fixture'); panel.publishMessage(messages[messages.length - 1]); console.log(`added ${id} from endpoint MaiBot (pushed)`); },
+  delivered: () => { const m = messages.findLast((x) => x.deliveries.some((d) => d.state === 'pending')); if (!m) return void console.log('no pending delivery'); m.deliveries = m.deliveries.map((d) => ({ ...d, state: 'delivered' })); panel.publishMessage(m); console.log(`${m.id} delivered (pushed)`); },
   recall: () => { const m = messages.findLast((x) => x.id.startsWith('msg_fixture_live') && x.kind !== 'M21'); if (!m) return void console.log('no live message to recall'); m.kind = 'M21'; m.recalledBy = m.sender?.id; panel.publishMessage(m); console.log(`recalled ${m.id} (pushed)`); },
   'log-off': () => void config.patchGlobal(config.snapshot().revision, { 'messageLog.enabled': false }).then(() => console.log('messageLog.enabled=false')),
   'sync-fail': () => { syncFails = !syncFails; console.log(`next group sync fails: ${syncFails}`); },

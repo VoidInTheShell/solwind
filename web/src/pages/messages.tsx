@@ -147,6 +147,7 @@ function Detail({ base, policy, onClose }: { base: Message | null; policy: LogPo
                   ["OneBot 会话号", <CopyText value={String(m.thread.num)} />],
                   ["发送者", m.sender ? <>{m.sender.card || m.sender.name} <span className="text-muted-foreground">· {peerKind(m.sender.peer).name}{m.sender.role ? ` · ${ROLE_LABEL[m.sender.role] ?? m.sender.role}` : ""}</span></> : "系统"],
                   ...(m.sender ? ([["发送者 ID", <CopyText value={m.sender.id} />], ["OneBot 用户号", <CopyText value={String(m.sender.num)} />]] as [React.ReactNode, React.ReactNode][]) : []),
+                  ...(m.source ? ([["来源", m.source.kind === "panel" ? m.source.name : `${m.source.name}（OneBot 端点）`]] as [React.ReactNode, React.ReactNode][]) : []),
                   ["消息 ID", <CopyText value={m.id} />],
                   ["OneBot 消息号", <CopyText value={String(m.num)} />],
                   ...(MEDIA_RENDERS.has(kind.render) || links.length
@@ -288,7 +289,7 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         <div className="px-1.5 pt-1 pb-2 text-xs font-medium text-muted-foreground">账号</div>
-        <Item id={ALL} title="全部消息" sub={`${self} 收发的所有消息`} avatar={<Avatar name={self} self />} count={allTotal} onClick={() => onPick(null)} />
+        <Item id={ALL} title="全部消息" sub={`${self} 收发的所有消息`} avatar={<Avatar name={self} native={account?.wxid || undefined} self />} count={allTotal} onClick={() => onPick(null)} />
         <div className="flex items-center justify-between px-1.5 pt-4 pb-2 text-xs font-medium text-muted-foreground">
           <span>会话</span>
           <span className="tabular">{data.data ? fmtNum(total) : ""}</span>
@@ -309,7 +310,7 @@ function ChatList({ cur, onPick, allTotal }: { cur: string; onPick: (c: Chat | n
                 time={c.lastAt ? fmtTime(c.lastAt).slice(0, 5) : undefined}
                 badge={threadKind(c.kind).short}
                 forward={c.forward}
-                avatar={<Avatar name={c.name} />}
+                avatar={<Avatar name={c.name} native={c.id} />}
                 onClick={() => onPick(c)}
               />
             ))}
@@ -339,9 +340,11 @@ function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThrea
   const k = messageKind(m.kind);
   const mine = m.direction === "outgoing";
   const name = mine ? account?.nickname || m.sender?.name || "本账号" : m.sender?.card || m.sender?.name || "系统";
+  const group = m.thread.kind === "T02" || m.thread.kind === "T03";
+  const native = mine ? account?.wxid || m.sender?.id : m.sender?.id;
   return (
     <div className={cn("flex gap-2.5 py-1.5", mine && "flex-row-reverse")}>
-      <Avatar name={name} size="sm" self={mine} />
+      <Avatar name={name} native={native} room={group && !mine ? m.thread.id : undefined} size="sm" self={mine} />
       <div className={cn("flex min-w-0 max-w-[min(36rem,80%)] flex-col gap-1", mine && "items-end")}>
         <div className={cn("flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground", mine && "flex-row-reverse")}>
           <span className="font-medium text-foreground/80">{name}</span>
@@ -350,6 +353,7 @@ function Bubble({ m, showThread, showDelivery, onOpen }: { m: Message; showThrea
           <span className="font-mono tabular">{fmtTime(m.at)}</span>
           {k.render !== "text" && <span className="rounded border px-1 text-[10.5px]">{k.name}</span>}
           {m.mentionsSelf && <span className="rounded bg-primary/10 px-1 text-[10.5px] text-primary">@我</span>}
+          {m.source && <span>{m.source.kind === "panel" ? m.source.name : `来自 ${m.source.name}`}</span>}
         </div>
         <button
           type="button"
