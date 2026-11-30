@@ -12,7 +12,7 @@ export interface SettingsSection {
   description?: string;
   keys: string[];
   /** 不含配置项、只放说明或操作的小节 */
-  kind?: "endpoint-link" | "id-export";
+  kind?: "endpoint-link";
 }
 export interface SettingsCategory {
   id: string;
@@ -52,8 +52,7 @@ export const SETTINGS_TREE: SettingsCategory[] = [
     icon: "cable",
     description: "协议层的约定：微信 ID 如何变成数字 ID、特殊情况返回什么。",
     sections: [
-      { id: "id-mapping", label: "ID 映射", description: "wxid 和群 ID 换算成 OneBot 数字号的规则。换机器时要连同哈希盐一起迁移，否则所有数字号都会变。", keys: ["idMapping.scheme", "idMapping.range", "idMapping.salt", "idMapping.messageRetentionDays"] },
-      { id: "id-export", label: "导出与导入映射", keys: [], kind: "id-export" },
+      { id: "id-mapping", label: "ID 映射", description: "wxid 和群 ID 换算成 OneBot 数字号的规则。换机器时直接拷贝数据目录。", keys: ["idMapping.scheme", "idMapping.range", "idMapping.salt", "idMapping.messageRetentionDays"] },
       { id: "retcode", label: "返回码", description: "OneBot 标准没有覆盖的情况。", keys: ["reliability.uncertainSendRetcode"] },
       { id: "endpoints", label: "WebSocket / HTTP 端点", description: "连接方式、心跳、重连、消息格式、兼容身份都按端点设置。", keys: [], kind: "endpoint-link" },
     ],
@@ -165,7 +164,7 @@ export const ENDPOINT_SECTIONS: { id: string; label: string; description?: strin
     id: "queue",
     label: "投递队列",
     description: "后端断开期间先把事件存下来，恢复后按顺序补发。每个端点各有一个队列，互不影响。",
-    note: "条数上限和占用上限哪个先到按哪个算。队列满时只影响这个端点，不会拖慢微信收消息，也不会影响其他端点。",
+    note: "队列只按磁盘占用设上限，不限条数、不按时间过期。队列满时只影响这个端点，不会拖慢微信收消息，也不会影响其他端点。",
     keys: ["outbox.maxMB", "outbox.onFull", "outbox.whileDisabled"],
   },
   { id: "inbound", label: "入站过滤", description: "这个后端能收到哪些微信消息。", note: "只影响之后收到的消息。名单填原生 ID（wxid 或 …@chatroom），# 后面可以写备注。", keys: CONFIG.filter((c) => c.key.startsWith("endpoints[].policy.inbound.")).map((c) => c.key.replace("endpoints[].", "")) },

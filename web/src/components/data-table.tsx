@@ -31,6 +31,17 @@ export interface Column<T> {
   className?: string;
 }
 
+export interface RemotePaging {
+  total: number;
+  /** 从 0 开始 */
+  page: number;
+  size: number;
+  onPage: (p: number) => void;
+  onSize: (s: number) => void;
+  sort: { id: string; dir: 1 | -1 } | null;
+  onSort: (s: { id: string; dir: 1 | -1 } | null) => void;
+}
+
 function loadHidden(key: string, cols: Column<unknown>[]): Set<string> {
   try {
     const raw = localStorage.getItem(`solwind.cols.${key}`);
@@ -51,6 +62,7 @@ export function DataTable<T>({
   pageSizes = [10, 20, 50],
   rowClassName,
   minWidth = 760,
+  remote,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -61,6 +73,8 @@ export function DataTable<T>({
   pageSizes?: number[];
   rowClassName?: (row: T) => string | undefined;
   minWidth?: number;
+  /** 服务端分页/排序：rows 即当前页，排序和翻页交给调用方取数。 */
+  remote?: RemotePaging;
 }) {
   const [hidden, setHidden] = React.useState(() => loadHidden(storageKey, columns as Column<unknown>[]));
   const [sort, setSort] = React.useState<{ id: string; dir: 1 | -1 } | null>(null);
@@ -78,6 +92,7 @@ export function DataTable<T>({
 
   const visible = columns.filter((c) => c.pinned || !hidden.has(c.id));
   const sorted = React.useMemo(() => {
+    if (remote) return rows;
     const col = sort && columns.find((c) => c.id === sort.id);
     if (!col?.sort) return rows;
     return [...rows].sort((a, b) => {
@@ -85,17 +100,21 @@ export function DataTable<T>({
       const y = col.sort!(b);
       return (x < y ? -1 : x > y ? 1 : 0) * sort!.dir;
     });
-  }, [rows, sort, columns]);
+  }, [rows, sort, columns, remote]);
 
   const pages = Math.max(1, Math.ceil(sorted.length / size));
   const cur = Math.min(page, pages - 1);
-  const slice = sorted.slice(cur * size, cur * size + size);
+  const slice = remote ? rows : sorted.slice(cur * size, cur * size + size);
   React.useEffect(() => {
-    setPage(0);
-  }, [rows.length, size]);
+    if (!remote) setPage(0);
+  }, [rows.length, size, remote]);
 
-  const toggleSort = (id: string) =>
-    setSort((s) => (s?.id !== id ? { id, dir: 1 } : s.dir === 1 ? { id, dir: -1 } : null));
+  const activeSort = remote ? remote.sort : sort;
+  const toggleSort = (id: string) => {
+    const next = (s: { id: string; dir: 1 | -1 } | null) => (s?.id !== id ? { id, dir: 1 as const } : s.dir === 1 ? { id, dir: -1 as const } : null);
+    if (remote) remote.onSort(next(remote.sort));
+    else setSort(next);
+  };
 
   return (
     <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
@@ -145,16 +164,16 @@ export function DataTable<T>({
                   key={c.id}
                   scope="col"
                   className={cn("h-11 px-3 font-medium whitespace-nowrap", i === 0 && "pl-4", c.align === "right" && "text-right", c.align === "center" && "text-center")}
-                  aria-sort={sort?.id === c.id ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
+                  aria-sort={activeSort?.id === c.id ? (activeSort.dir === 1 ? "ascending" : "descending") : undefined}
                 >
                   {c.sort ? (
                     <button
                       type="button"
                       onClick={() => toggleSort(c.id)}
-                      className={cn("inline-flex items-center gap-1 rounded hover:text-foreground", sort?.id === c.id && "text-foreground", c.align === "right" && "flex-row-reverse")}
+                      className={cn("inline-flex items-center gap-1 rounded hover:text-foreground", activeSort?.id === c.id && "text-foreground", c.align === "right" && "flex-row-reverse")}
                     >
                       {c.header}
-                      {sort?.id === c.id ? sort.dir === 1 ? <ArrowUp className="size-3.5" /> : <ArrowDown className="size-3.5" /> : <ArrowUpDown className="size-3.5 opacity-40" />}
+                      {activeSort?.id === c.id ? activeSort.dir === 1 ? <ArrowUp className="size-3.5" /> : <ArrowDown className="size-3.5" /> : <ArrowUpDown className="size-3.5 opacity-40" />}
                     </button>
                   ) : (
                     c.header
@@ -184,7 +203,11 @@ export function DataTable<T>({
         </table>
       </div>
 
-      <Pager total={sorted.length} page={cur} size={size} sizes={pageSizes} onPage={setPage} onSize={setSize} />
+      {remote ? (
+        <Pager total={remote.total} page={remote.page} size={remote.size} sizes={pageSizes} onPage={remote.onPage} onSize={remote.onSize} />
+      ) : (
+        <Pager total={sorted.length} page={cur} size={size} sizes={pageSizes} onPage={setPage} onSize={setSize} />
+      )}
     </div>
   );
 }

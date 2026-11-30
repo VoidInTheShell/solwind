@@ -1,16 +1,20 @@
 import * as React from "react";
-import { ArrowDownLeft, ArrowUpRight, Check, Gauge, Globe, Plus, Radio, ScrollText, Search, Send, Server, Settings2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Check, Gauge, Globe, Loader2, Plus, Radio, ScrollText, Search, Send, Server, Settings2, Trash2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { LevelBadge, Mono, PageHeader, StateBadge, fmtNum, fmtTime } from "@/components/common";
+import { LevelBadge, LoadError, Loading, Mono, PageHeader, Reconnecting, StateBadge, fmtBytes, fmtNum, fmtTime } from "@/components/common";
 import { ConfigGroup, ENUM_LABEL, useConfigValues, type Values } from "@/components/config-form";
 import { type ConfigItem } from "@/lib/config-schema";
 import { ENDPOINT_SECTIONS, endpointItem } from "@/lib/settings-tree";
-import { endpointLogs, endpoints as seed, ENDPOINT_KIND_LABEL, type Endpoint, type EndpointKind, type EndpointLog } from "@/lib/mock";
+import { ENDPOINT_KIND_LABEL } from "@/lib/labels";
+import type { Endpoint, EndpointEditor, EndpointKind, EndpointLog, Page } from "@/lib/types";
+import { ApiError, api, errorText, seg, useQuery } from "@/lib/api";
+import { applyEndpointConfig, removeEndpoint, useLive } from "@/lib/session";
+import { confirmDiscard, useLeaveGuard } from "@/lib/leave";
 import { cn } from "@/lib/utils";
 import { STATE_LEVEL, type Level } from "@/lib/catalog";
 
@@ -28,98 +32,175 @@ const ep = (k: string) => `endpoints[].${k}`;
 const sectionItems = (sec: (typeof ENDPOINT_SECTIONS)[number], kind: SchemaType) =>
   sec.keys.filter((k) => !sec.only?.[k] || sec.only[k]!.includes(kind)).map(endpointItem).filter(Boolean) as ConfigItem[];
 
-function seedValues(e: Endpoint): Values {
-  const isUrl = e.kind === "ws-reverse" || e.kind === "http-post";
-  const [host, port] = isUrl ? ["", ""] : e.target.split(":");
-  return {
-    [ep("name")]: e.name,
-    [ep("enabled")]: e.enabled,
-    [ep("url")]: isUrl ? e.target : "",
-    [ep("host")]: host || "127.0.0.1",
-    [ep("port")]: Number(port) || 3001,
-    [ep("accessToken")]: "",
-    [ep("messageFormat")]: e.format,
-    [ep("reportSelfMessage")]: e.reportSelf,
-    [ep("heartbeatIntervalMs")]: e.heartbeatMs,
-    [ep("role")]: e.role === "API" ? "Api" : e.role,
-    [ep("compat.identity")]: e.policy.identity,
-    [ep("policy.inbound.privateEnabled")]: e.policy.privateChats,
-    [ep("policy.inbound.groupMode")]: e.policy.groupMode === "denylist" ? "blocklist" : e.policy.groupMode,
-    [ep("policy.inbound.groupAllowlist")]: e.policy.groups.map((g) => (g === "1638842017" ? "4589201233@chatroom  # 周末徒步群" : "5120934417@chatroom  # Solwind 测试群")),
-    [ep("policy.inbound.groupAtSelfOnly")]: e.policy.mentionOnly,
-    [ep("policy.inbound.officialAccountAsNotice")]: e.policy.officialAsNotice,
-    [ep("policy.outbound.targetScope")]: e.policy.outboundScope === "replied" ? "replied_only" : "mapped_only",
-    [ep("policy.actions.send")]: e.policy.actions.send,
-    [ep("policy.actions.recall")]: e.policy.actions.recall,
-    [ep("policy.actions.groupAdmin")]: e.policy.actions.groupAdmin,
-    [ep("policy.actions.friendRequest")]: e.policy.actions.friendRequest,
-    [ep("policy.rateLimit.perConversationPerMinute")]: e.policy.rate.perChatPerMin,
-    [ep("policy.rateLimit.globalPerMinute")]: e.policy.rate.globalPerMin,
-    [ep("policy.unsupportedSegment")]: e.policy.unsupportedSegment,
-  };
+/** 后端读回的端点配置 → 表单值。密钥只回 {configured}，表单里留空（留空保存即保留现值）。 */
+function formValues(values: EndpointEditor["values"]): Values {
+  const out: Values = {};
+  for (const [k, v] of Object.entries(values)) out[k] = v !== null && typeof v === "object" && !Array.isArray(v) && "configured" in v ? "" : v;
+  return out;
 }
+/** 只提交改过的项；密钥留空表示保留，列表去掉空行。 */
+function patchOf(items: ConfigItem[], values: Values, dirty: Set<string>): Values {
+  const out: Values = {};
+  for (const i of items) {
+    if (!dirty.has(i.key)) continue;
+    const v = values[i.key];
+    if ((i.secret || i.type === "secret") && v === "") continue;
+    out[i.key] = Array.isArray(v) ? v.filter((x) => x !== "") : v;
+  }
+  return out;
+}
+const savedToast = (restart: string[]) => toast.success(restart.length ? "已保存，部分设置重启后生效" : "已保存并应用");
 
 function Editor({ endpoint, kind, onClose }: { endpoint: Endpoint | null; kind: SchemaType; onClose: () => void }) {
-  const sections = ENDPOINT_SECTIONS.map((sec) => ({ ...sec, items: sectionItems(sec, kind) })).filter((sec) => sec.items.length > 0);
-  const all = sections.flatMap((s) => s.items);
-  const { values, set, dirty, reset } = useConfigValues(all, endpoint ? seedValues(endpoint) : { [ep("name")]: `新${ENUM_LABEL[kind]}` });
-  const [cur, setCur] = React.useState(sections[0].id);
-  const active = sections.find((s) => s.id === cur) ?? sections[0];
-  const Meta = KIND_META[kind];
-  const save = () => {
-    toast.success(endpoint ? "已保存并应用" : "已创建端点", { description: "MVP 示例：未连接后端，配置不会生效。" });
-    reset();
-    onClose();
-  };
-  const dirtyIn = (s: (typeof sections)[number]) => s.items.filter((i) => dirty.has(i.key)).length;
+  const q = useQuery(() => (endpoint ? api.get<EndpointEditor>(`/api/endpoints/${seg(endpoint.id)}`) : Promise.resolve(null)), [endpoint?.id]);
+  const loaded = !endpoint || (q.data !== undefined && !q.loading);
+  const dirtyRef = React.useRef(false);
   return (
-    <Sheet open onOpenChange={(o) => !o && onClose()}>
+    <Sheet open onOpenChange={(o) => !o && confirmDiscard(dirtyRef.current) && onClose()}>
       <SheetContent className="sm:max-w-4xl">
-        <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">
-            <Meta.icon className="size-4 text-primary" />
-            {endpoint ? endpoint.name : "新建端点"}
-            <span className="rounded bg-primary/10 px-1.5 py-px text-xs font-normal text-primary">{ENUM_LABEL[kind]}</span>
-          </SheetTitle>
-          <SheetDescription>{Meta.who}。{Meta.desc}</SheetDescription>
-        </SheetHeader>
-        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <nav aria-label="端点设置分类" className="flex shrink-0 gap-1 overflow-x-auto border-b bg-muted/30 p-2 sm:w-44 sm:flex-col sm:overflow-y-auto sm:border-r sm:border-b-0">
-            {sections.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setCur(s.id)}
-                className={cn(
-                  "flex h-10 shrink-0 items-center justify-between gap-2 rounded-lg px-3 text-left text-[15px] whitespace-nowrap transition-colors",
-                  s.id === active.id ? "bg-primary font-medium text-primary-foreground shadow-sm" : "text-foreground/80 hover:bg-accent",
-                )}
-              >
-                {s.label}
-                {dirtyIn(s) > 0 && <span className="size-1.5 rounded-full bg-warn" title={`${dirtyIn(s)} 项未保存`} />}
-              </button>
-            ))}
-          </nav>
-          <SheetBody className="flex-1">
-            <h3 className="text-sm font-semibold">{active.label}</h3>
-            {active.description && <p className="mt-0.5 text-xs text-muted-foreground">{active.description}</p>}
-            {active.note && <p className="mt-3 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">{active.note}</p>}
-            <ConfigGroup items={active.items} values={values} set={set} dirty={dirty} />
-          </SheetBody>
-        </div>
-        <SheetFooter className="justify-between">
-          <span className="text-xs text-muted-foreground">{dirty.size ? `${dirty.size} 项未保存` : "没有未保存的修改"}</span>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={onClose}>
-              取消
-            </Button>
-            <Button onClick={save} disabled={!!endpoint && dirty.size === 0}>
-              {endpoint ? "保存并应用" : "创建"}
-            </Button>
-          </div>
-        </SheetFooter>
+        {loaded ? (
+          <EditorForm key={q.data?.revision ?? "new"} endpoint={endpoint} editor={q.data ?? null} kind={kind} onClose={onClose} onConflict={q.reload} dirtyRef={dirtyRef} />
+        ) : (
+          <>
+            <SheetHeader>
+              <SheetTitle>{endpoint?.name}</SheetTitle>
+              <SheetDescription>{KIND_META[kind].who}。</SheetDescription>
+            </SheetHeader>
+            <SheetBody>{q.error ? <LoadError error={q.error} onRetry={q.reload} /> : <Loading />}</SheetBody>
+          </>
+        )}
       </SheetContent>
     </Sheet>
+  );
+}
+
+function EditorForm({
+  endpoint,
+  editor,
+  kind,
+  onClose,
+  onConflict,
+  dirtyRef,
+}: {
+  endpoint: Endpoint | null;
+  editor: EndpointEditor | null;
+  kind: SchemaType;
+  onClose: () => void;
+  onConflict: () => void;
+  dirtyRef: React.MutableRefObject<boolean>;
+}) {
+  const sections = ENDPOINT_SECTIONS.map((sec) => ({ ...sec, items: sectionItems(sec, kind) })).filter((sec) => sec.items.length > 0);
+  const all = sections.flatMap((s) => s.items);
+  const { values, set, dirty, reset } = useConfigValues(all, editor ? formValues(editor.values) : { [ep("name")]: `新${ENUM_LABEL[kind]}`, [ep("type")]: kind });
+  const [cur, setCur] = React.useState(sections[0].id);
+  const [saving, setSaving] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const active = sections.find((s) => s.id === cur) ?? sections[0];
+  const Meta = KIND_META[kind];
+  useLeaveGuard(dirty.size > 0);
+  dirtyRef.current = dirty.size > 0;
+  const close = () => confirmDiscard(dirty.size > 0) && onClose();
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (editor && endpoint) {
+        const r = await api.patch<EndpointEditor>(`/api/endpoints/${seg(endpoint.id)}`, { revision: editor.revision, values: patchOf(all, values, dirty) });
+        applyEndpointConfig(r.endpoint);
+        savedToast(r.restartRequired);
+      } else {
+        const r = await api.post<EndpointEditor>("/api/endpoints", { values: { ...patchOf(all, values, dirty), [ep("name")]: values[ep("name")], [ep("type")]: kind } });
+        applyEndpointConfig(r.endpoint);
+        toast.success("已创建端点", { description: r.endpoint.name });
+      }
+      reset();
+      dirtyRef.current = false;
+      onClose();
+    } catch (e) {
+      toast.error(editor ? "保存失败" : "创建失败", { description: errorText(e) });
+      if (e instanceof ApiError && e.status === 409) onConflict();
+    } finally {
+      setSaving(false);
+    }
+  };
+  const remove = async () => {
+    if (!endpoint || !editor) return;
+    setSaving(true);
+    try {
+      await api.del(`/api/endpoints/${seg(endpoint.id)}`, { revision: editor.revision });
+      removeEndpoint(endpoint.id);
+      toast.success(`已删除端点 ${endpoint.name}`);
+      reset();
+      onClose();
+    } catch (e) {
+      toast.error("删除失败", { description: errorText(e) });
+      setSaving(false);
+    }
+  };
+  const dirtyIn = (s: (typeof sections)[number]) => s.items.filter((i) => dirty.has(i.key)).length;
+  const errors = editor?.applyErrors ?? [];
+  return (
+    <>
+      <SheetHeader>
+        <SheetTitle className="flex items-center gap-2">
+          <Meta.icon className="size-4 text-primary" />
+          {endpoint ? endpoint.name : "新建端点"}
+          <span className="rounded bg-primary/10 px-1.5 py-px text-xs font-normal text-primary">{ENUM_LABEL[kind]}</span>
+        </SheetTitle>
+        <SheetDescription>{Meta.who}。{Meta.desc}</SheetDescription>
+      </SheetHeader>
+      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        <nav aria-label="端点设置分类" className="flex shrink-0 gap-1 overflow-x-auto border-b bg-muted/30 p-2 sm:w-44 sm:flex-col sm:overflow-y-auto sm:border-r sm:border-b-0">
+          {sections.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setCur(s.id)}
+              className={cn(
+                "flex h-10 shrink-0 items-center justify-between gap-2 rounded-lg px-3 text-left text-[15px] whitespace-nowrap transition-colors",
+                s.id === active.id ? "bg-primary font-medium text-primary-foreground shadow-sm" : "text-foreground/80 hover:bg-accent",
+              )}
+            >
+              {s.label}
+              {dirtyIn(s) > 0 && <span className="size-1.5 rounded-full bg-warn" title={`${dirtyIn(s)} 项未保存`} />}
+            </button>
+          ))}
+        </nav>
+        <SheetBody className="flex-1">
+          {errors.length > 0 && (
+            <p className="mb-3 rounded-md bg-error/8 px-3 py-2 text-xs text-error">
+              {errors.map((x) => `${x.key ? `${x.key}：` : ""}${x.wording}`).join("；")}
+            </p>
+          )}
+          <h3 className="text-sm font-semibold">{active.label}</h3>
+          {active.description && <p className="mt-0.5 text-xs text-muted-foreground">{active.description}</p>}
+          {active.note && <p className="mt-3 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">{active.note}</p>}
+          <ConfigGroup items={active.items} values={values} set={set} dirty={dirty} />
+        </SheetBody>
+      </div>
+      <SheetFooter className="justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          {endpoint && (
+            <>
+              <Button variant={confirmDelete ? "destructive" : "outline"} disabled={saving} onClick={() => (confirmDelete ? void remove() : setConfirmDelete(true))}>
+                <Trash2 />
+                {confirmDelete ? "确认执行" : "删除端点"}
+              </Button>
+              {confirmDelete && <span className="text-xs text-error">删除后无法恢复，这个后端会立即断开。</span>}
+            </>
+          )}
+          {!confirmDelete && <span className="text-xs text-muted-foreground">{dirty.size ? `${dirty.size} 项未保存` : "没有未保存的修改"}</span>}
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => (confirmDelete ? setConfirmDelete(false) : close())}>
+            取消
+          </Button>
+          <Button onClick={() => void save()} disabled={saving || (!!endpoint && dirty.size === 0)}>
+            {saving && !confirmDelete && <Loader2 className="animate-spin" />}
+            {endpoint ? "保存并应用" : "创建"}
+          </Button>
+        </div>
+      </SheetFooter>
+    </>
   );
 }
 
@@ -195,12 +276,22 @@ const RESULT: Record<EndpointLog["result"], { label: string; level: Level }> = {
 const KIND_LABEL: Record<EndpointLog["kind"], string> = { event: "事件推送", action: "动作调用", conn: "连接" };
 
 /** 单个端点的发送日志：solwind → 后端的事件、后端 → solwind 的 action、连接变化。 */
+const LOG_PAGE = 100;
 function EndpointLogSheet({ e, onClose }: { e: Endpoint; onClose: () => void }) {
-  const all = React.useMemo(() => endpointLogs(e.id), [e.id]);
   const [kind, setKind] = React.useState("all");
   const [result, setResult] = React.useState("all");
   const [q, setQ] = React.useState("");
-  const rows = all.filter((l) => (kind === "all" || l.kind === kind) && (result === "all" || l.result === result) && (!q || `${l.name} ${l.summary} ${l.detail ?? ""}`.includes(q)));
+  const [query, setQuery] = React.useState("");
+  React.useEffect(() => {
+    const t = setTimeout(() => setQuery(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  const logs = useQuery(
+    () => api.get<Page<EndpointLog>>(`/api/endpoints/${seg(e.id)}/logs`, { pageSize: LOG_PAGE, q: query, kind: kind === "all" ? undefined : kind, result: result === "all" ? undefined : result }),
+    [e.id, kind, result, query],
+  );
+  const rows = logs.data?.items ?? [];
+  const filtering = kind !== "all" || result !== "all" || !!query;
   const M = KIND_META[TO_SCHEMA[e.kind]];
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
@@ -248,6 +339,11 @@ function EndpointLogSheet({ e, onClose }: { e: Endpoint; onClose: () => void }) 
           </Select>
         </div>
         <SheetBody className="p-0">
+          {logs.error && !logs.data ? (
+            <LoadError error={logs.error} onRetry={logs.reload} />
+          ) : !logs.data ? (
+            <Loading />
+          ) : (
           <ul className="divide-y">
             {rows.map((l, i) => (
               <li key={i} className={cn("flex gap-3 px-5 py-2.5", l.result === "failed" && "bg-error/4", l.result === "unknown" && "bg-review/5")}>
@@ -269,13 +365,12 @@ function EndpointLogSheet({ e, onClose }: { e: Endpoint; onClose: () => void }) 
                 </div>
               </li>
             ))}
-            {rows.length === 0 && <li className="px-5 py-12 text-center text-sm text-muted-foreground">{all.length ? "没有符合条件的记录。" : "这个端点还没有发送记录。"}</li>}
+            {rows.length === 0 && <li className="px-5 py-12 text-center text-sm text-muted-foreground">{filtering ? "没有符合条件的记录。" : "这个端点还没有发送记录。"}</li>}
           </ul>
+          )}
         </SheetBody>
         <SheetFooter className="justify-between">
-          <span className="text-xs text-muted-foreground">
-            {rows.length} / {all.length} 条 · 近 24 小时
-          </span>
+          <span className="text-xs text-muted-foreground">{logs.data ? `${rows.length} / ${fmtNum(logs.data.total)} 条` : "—"}</span>
           <Button variant="outline" onClick={onClose}>
             关闭
           </Button>
@@ -294,13 +389,14 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: "
   );
 }
 
-function EndpointCard({ e, onToggle, onEdit, onLogs }: { e: Endpoint; onToggle: (v: boolean) => void; onEdit: () => void; onLogs: () => void }) {
+function EndpointCard({ e, toggling, onToggle, onEdit, onLogs }: { e: Endpoint; toggling: boolean; onToggle: (v: boolean) => void; onEdit: () => void; onLogs: () => void }) {
   const kind = TO_SCHEMA[e.kind];
   const M = KIND_META[kind];
   const level = STATE_LEVEL.endpoint[e.state] ?? "neutral";
   const p = e.policy;
   const outward = kind === "wsClient" || kind === "httpPost";
-  const usage = e.outbox.limit ? e.outbox.pending / e.outbox.limit : 0;
+  // 队列唯一上限是磁盘占用（outbox.maxMB），不限条数
+  const usage = e.outbox.limitBytes ? e.outbox.bytes / e.outbox.limitBytes : 0;
   const actions: [string, boolean][] = [
     ["发送", p.actions.send],
     ["撤回", p.actions.recall],
@@ -328,7 +424,7 @@ function EndpointCard({ e, onToggle, onEdit, onLogs }: { e: Endpoint; onToggle: 
             <span className="shrink-0">· {e.role}</span>
           </div>
         </div>
-        <Switch checked={e.enabled} aria-label={`${e.enabled ? "停用" : "启用"} ${e.name}`} onCheckedChange={onToggle} className="mt-0.5 shrink-0" />
+        <Switch checked={e.enabled} disabled={toggling} aria-label={`${e.enabled ? "停用" : "启用"} ${e.name}`} onCheckedChange={onToggle} className="mt-0.5 shrink-0" />
       </header>
 
       <div className="mt-3 mr-4 ml-5 grid grid-cols-4 divide-x rounded-lg bg-muted/40">
@@ -343,7 +439,7 @@ function EndpointCard({ e, onToggle, onEdit, onLogs }: { e: Endpoint; onToggle: 
             <div className={cn("h-full rounded-full", usage > 0.8 ? "bg-error" : "bg-warn")} style={{ width: `${Math.max(2, usage * 100)}%` }} />
           </div>
           <span className="tabular">
-            队列 {fmtNum(e.outbox.pending)} / {fmtNum(e.outbox.limit)}
+            队列 {fmtBytes(e.outbox.bytes)} / {fmtBytes(e.outbox.limitBytes)}
           </span>
         </div>
       )}
@@ -351,7 +447,7 @@ function EndpointCard({ e, onToggle, onEdit, onLogs }: { e: Endpoint; onToggle: 
       <div className="mt-2.5 mr-4 ml-5 flex flex-wrap items-center gap-1 text-sm">
         <ArrowDownLeft className="size-3.5 text-muted-foreground" aria-label="入站" />
         {p.privateChats && <Chip>私聊</Chip>}
-        <Chip>{p.groupMode === "all" ? "全部群" : p.groupMode === "allowlist" ? `白名单 ${p.groups.length} 个群` : "群黑名单"}</Chip>
+        <Chip>{p.groupMode === "all" ? "全部群" : p.groupMode === "allowlist" ? `白名单 ${p.groups.length} 个群` : p.groupMode === "denylist" ? "群黑名单" : "不转发群消息"}</Chip>
         {p.mentionOnly && <Chip>仅 @ 我</Chip>}
         {p.officialAsNotice && <Chip>公众号</Chip>}
         <ArrowUpRight className="ml-2 size-3.5 text-muted-foreground" aria-label="出站" />
@@ -392,10 +488,26 @@ function EndpointCard({ e, onToggle, onEdit, onLogs }: { e: Endpoint; onToggle: 
 }
 
 export function EndpointsPage() {
-  const [list, setList] = React.useState(seed);
+  const { overview, stream } = useLive();
+  const list = overview?.endpoints ?? [];
   const [editing, setEditing] = React.useState<{ e: Endpoint | null; kind: SchemaType } | null>(null);
   const [picking, setPicking] = React.useState(false);
   const [logsOf, setLogsOf] = React.useState<Endpoint | null>(null);
+  const [toggling, setToggling] = React.useState<string | null>(null);
+
+  const toggle = async (e: Endpoint, v: boolean) => {
+    setToggling(e.id);
+    try {
+      const cur = await api.get<EndpointEditor>(`/api/endpoints/${seg(e.id)}`);
+      const r = await api.patch<EndpointEditor>(`/api/endpoints/${seg(e.id)}`, { revision: cur.revision, values: { [ep("enabled")]: v } });
+      applyEndpointConfig(r.endpoint);
+      toast(v ? `已启用 ${e.name}` : `已停用 ${e.name}`);
+    } catch (err) {
+      toast.error(v ? `启用 ${e.name} 失败` : `停用 ${e.name} 失败`, { description: errorText(err) });
+    } finally {
+      setToggling(null);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -403,35 +515,42 @@ export function EndpointsPage() {
         title="OneBot 端点"
         description="每个机器人后端一个端点，各自有独立的投递队列、令牌和权限。"
         actions={
-          <Button onClick={() => setPicking(true)}>
-            <Plus />
-            新建端点
-          </Button>
+          <>
+            {stream === "reconnecting" && <Reconnecting />}
+            <Button onClick={() => setPicking(true)}>
+              <Plus />
+              新建端点
+            </Button>
+          </>
         }
       />
-      <div className="grid gap-4 lg:grid-cols-2">
-        {list.map((e) => (
-          <EndpointCard
-            key={e.id}
-            e={e}
-            onEdit={() => setEditing({ e, kind: TO_SCHEMA[e.kind] })}
-            onLogs={() => setLogsOf(e)}
-            onToggle={(v) => {
-              setList((l) => l.map((x) => (x.id === e.id ? { ...x, enabled: v, state: v ? "connecting" : "disabled" } : x)));
-              toast(v ? `已启用 ${e.name}` : `已停用 ${e.name}`);
-            }}
-          />
-        ))}
-        <button
-          type="button"
-          onClick={() => setPicking(true)}
-          className="flex min-h-36 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed text-muted-foreground transition-colors hover:border-primary/50 hover:bg-primary/5 hover:text-primary"
-        >
-          <Plus className="size-6" />
-          <span className="text-sm font-medium">新建端点</span>
-          <span className="text-xs">反向 WS · 正向 WS · HTTP 服务 · HTTP 上报</span>
-        </button>
-      </div>
+      {!overview ? (
+        <div className="rounded-xl border bg-card">
+          <Loading />
+        </div>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {list.map((e) => (
+            <EndpointCard
+              key={e.id}
+              e={e}
+              toggling={toggling === e.id}
+              onEdit={() => setEditing({ e, kind: TO_SCHEMA[e.kind] })}
+              onLogs={() => setLogsOf(e)}
+              onToggle={(v) => void toggle(e, v)}
+            />
+          ))}
+          <button
+            type="button"
+            onClick={() => setPicking(true)}
+            className="flex min-h-36 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed text-muted-foreground transition-colors hover:border-primary/50 hover:bg-primary/5 hover:text-primary"
+          >
+            <Plus className="size-6" />
+            <span className="text-sm font-medium">新建端点</span>
+            <span className="text-xs">反向 WS · 正向 WS · HTTP 服务 · HTTP 上报</span>
+          </button>
+        </div>
+      )}
       {picking && (
         <Picker
           onClose={() => setPicking(false)}

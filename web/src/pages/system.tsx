@@ -1,10 +1,13 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { ArrowRight, Cable, Database, Download, Image, Info, LifeBuoy, Network, Palette, ShieldCheck, Smartphone, Upload } from "lucide-react";
+import { ArrowRight, Cable, Database, Image, Info, LifeBuoy, Loader2, Network, Palette, ShieldCheck, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { PageHeader } from "@/components/common";
-import { ConfigGroup, useConfigValues } from "@/components/config-form";
+import { LoadError, Loading, PageHeader } from "@/components/common";
+import { ConfigGroup, setAutoValues, useConfigValues, type Values } from "@/components/config-form";
+import { ApiError, api, errorText, loadSession, useQuery } from "@/lib/api";
+import { useLeaveGuard, routeOf } from "@/lib/leave";
+import type { ConfigSnapshot } from "@/lib/types";
 import { CONFIG, OBSERVABILITY } from "@/lib/config-schema";
 import { SETTINGS_TREE, itemsOf, uncoveredKeys, type SettingsCategory, type SettingsSection } from "@/lib/settings-tree";
 import { cn } from "@/lib/utils";
@@ -117,24 +120,6 @@ function EndpointLink({ s }: { s: SettingsSection }) {
   );
 }
 
-function IdExport() {
-  return (
-    <div className="flex flex-col gap-3 px-4 py-4 text-sm">
-      <p className="text-muted-foreground">导出文件包含哈希盐和全部已分配的数字号。在新机器导入后，后端看到的 user_id、group_id 保持不变。文件里有哈希盐，请像密码一样保管。</p>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => toast.success("已生成导出文件", { description: "MVP 示例：solwind-idmap-2026-11-27.json（未真正下载）" })}>
-          <Download />
-          导出映射
-        </Button>
-        <Button variant="outline" onClick={() => toast("导入前会先比对冲突", { description: "MVP 示例：已有数字号与导入文件不一致时，列出冲突让你逐条确认。" })}>
-          <Upload />
-          导入映射…
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 function SectionCard({ s, values, set, dirty }: { s: SettingsSection; values: Record<string, unknown>; set: (k: string, v: unknown) => void; dirty: Set<string> }) {
   return (
     <section id={`sec-${s.id}`} className="scroll-mt-16 rounded-lg border bg-card">
@@ -144,8 +129,6 @@ function SectionCard({ s, values, set, dirty }: { s: SettingsSection; values: Re
       </header>
       {s.kind === "endpoint-link" ? (
         <EndpointLink s={s} />
-      ) : s.kind === "id-export" ? (
-        <IdExport />
       ) : (
         <div className="px-4">
           <ConfigGroup items={itemsOf(s.keys)} values={values} set={set} dirty={dirty} />
@@ -155,10 +138,39 @@ function SectionCard({ s, values, set, dirty }: { s: SettingsSection; values: Re
   );
 }
 
-function CategoryPanel({ c, sec }: { c: SettingsCategory; sec: string | null }) {
+// 界面偏好只存在当前浏览器（不经后端）
+const PREFS_KEY = "solwind.preferences";
+const loadPrefs = (): Values => {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Values;
+  } catch {
+    return {};
+  }
+};
+const savePrefs = (v: Values) => {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...loadPrefs(), ...v }));
+  } catch {
+    /* 存储不可用时只在本次会话生效 */
+  }
+};
+const isPref = (k: string) => k.startsWith("preferences.");
+
+/** 后端读回的值 → 表单值：密钥只回 {configured}，表单留空（留空保存即保留现值）；自动值显示推算结果。 */
+function seedOf(snap: ConfigSnapshot): Values {
+  const out: Values = { ...loadPrefs() };
+  for (const [k, v] of Object.entries(snap.values)) out[k] = v !== null && typeof v === "object" && !Array.isArray(v) && "configured" in v ? "" : v;
+  for (const [k, a] of Object.entries(snap.automatic)) if (a && (out[k] === "" || out[k] === undefined)) out[k] = a.value;
+  return out;
+}
+
+function CategoryPanel({ c, sec, snap, onSaved }: { c: SettingsCategory; sec: string | null; snap: ConfigSnapshot; onSaved: (s: ConfigSnapshot) => void }) {
   const items = itemsOf(c.sections.flatMap((s) => s.keys));
-  const { values, set, dirty, reset } = useConfigValues(items);
+  const { values, set, dirty, reset, commit } = useConfigValues(items, seedOf(snap));
+  const [saving, setSaving] = React.useState(false);
   const restart = [...dirty].some((k) => CONFIG.find((i) => i.key === k)?.apply === "restart");
+  // 离开本页或切到别的分类会丢失改动
+  useLeaveGuard(dirty.size > 0, (next, prev) => routeOf(next) !== routeOf(prev) || new URLSearchParams(next.hash.split("?")[1] ?? "").get("cat") !== new URLSearchParams(prev.hash.split("?")[1] ?? "").get("cat"));
   React.useEffect(() => {
     if (sec) document.getElementById(`sec-${sec}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
     else window.scrollTo({ top: 0 });
@@ -170,30 +182,69 @@ function CategoryPanel({ c, sec }: { c: SettingsCategory; sec: string | null }) 
       document.documentElement.classList.toggle("dark", dark);
     }
   };
+  const save = async () => {
+    const patch: Values = {};
+    const prefs: Values = {};
+    for (const i of items) {
+      if (!dirty.has(i.key)) continue;
+      const v = values[i.key];
+      if (isPref(i.key)) prefs[i.key] = v;
+      else if ((i.secret || i.type === "secret") && v === "") continue; // 留空保留现值
+      else patch[i.key] = Array.isArray(v) ? v.filter((x) => x !== "") : v;
+    }
+    setSaving(true);
+    try {
+      savePrefs(prefs);
+      if (Object.keys(patch).length === 0) {
+        commit();
+        toast.success("已保存并应用");
+        return;
+      }
+      const saved = await api.patch<ConfigSnapshot>("/api/config", { revision: snap.revision, values: patch });
+      if ("manager.password" in patch) {
+        // 修改管理密码会吊销全部会话，需要用新密码重新登录
+        commit();
+        toast.success("管理密码已修改，请用新密码重新登录");
+        void loadSession();
+        return;
+      }
+      const applied = await api.post<ConfigSnapshot>("/api/config/apply");
+      commit();
+      onSaved(applied);
+      if (applied.applyErrors.length) toast.error("已保存，部分设置未能应用", { description: applied.applyErrors.map((x) => `${x.key ? `${x.key}：` : ""}${x.wording}`).join("；") });
+      else toast.success(applied.restartRequired.length || saved.restartRequired.length ? "已保存，部分设置重启后生效" : "已保存并应用");
+    } catch (e) {
+      toast.error(e instanceof ApiError && e.status === 409 ? "配置已被修改，请刷新后再保存" : "保存失败", { description: errorText(e) });
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div className="flex flex-col gap-4">
       <div>
         <h2 className="text-base font-semibold">{c.label}</h2>
         <p className="mt-0.5 text-sm text-muted-foreground">{c.description}</p>
       </div>
+      {snap.applyErrors.length > 0 && (
+        <p className="rounded-md bg-error/8 px-3 py-2 text-xs text-error">{snap.applyErrors.map((x) => `${x.key ? `${x.key}：` : ""}${x.wording}`).join("；")}</p>
+      )}
       {c.sections.map((s) => (
         <SectionCard key={s.id} s={s} values={values} set={onSet} dirty={dirty} />
       ))}
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
         <span className="text-xs text-muted-foreground">
-          {dirty.size ? `${dirty.size} 项未保存${restart ? "，其中有需要重启才生效的项" : ""}` : "没有未保存的修改"}
+          {dirty.size
+            ? `${dirty.size} 项未保存${restart ? "，其中有需要重启才生效的项" : ""}`
+            : snap.restartRequired.length
+              ? `${snap.restartRequired.length} 项已保存，重启后生效`
+              : "没有未保存的修改"}
         </span>
         <div className="flex gap-2">
-          <Button variant="outline" disabled={!dirty.size} onClick={reset}>
+          <Button variant="outline" disabled={!dirty.size || saving} onClick={reset}>
             放弃修改
           </Button>
-          <Button
-            disabled={!dirty.size}
-            onClick={() => {
-              toast.success(restart ? "已保存，部分设置重启后生效" : "已保存并应用", { description: "MVP 示例：未连接后端。" });
-              reset();
-            }}
-          >
+          <Button disabled={!dirty.size || saving} onClick={() => void save()}>
+            {saving && <Loader2 className="animate-spin" />}
             保存并应用
           </Button>
         </div>
@@ -203,6 +254,7 @@ function CategoryPanel({ c, sec }: { c: SettingsCategory; sec: string | null }) 
 }
 
 function About() {
+  const about = useQuery(() => api.get<{ version: string; node: string; uptimeSeconds: number; platform: string }>("/api/about"), []);
   const groups = Object.entries(
     OBSERVABILITY.reduce<Record<string, typeof OBSERVABILITY>>((acc, o) => {
       const k = o.where ?? "其他";
@@ -213,8 +265,19 @@ function About() {
   return (
     <div className="flex flex-col gap-4">
       <div className="rounded-lg border bg-card p-4 text-sm">
-        <div className="font-semibold">solwind 0.1.0-mvp</div>
-        <p className="mt-1 text-muted-foreground">把 agent-wechat 的微信消息转成 OneBot v11，供 Hermes、MaiBot、AstrBot 等后端使用。当前为前端 MVP，所有数据为示例。</p>
+        {about.error && !about.data ? (
+          <LoadError error={about.error} onRetry={about.reload} />
+        ) : (
+          <>
+            <div className="font-semibold">solwind {about.data?.version ?? "—"}</div>
+            <p className="mt-1 text-muted-foreground">把 agent-wechat 的微信消息转成 OneBot v11，供 Hermes、MaiBot、AstrBot 等后端使用。</p>
+            {about.data && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Node {about.data.node} · {about.data.platform} · 已运行 {Math.floor(about.data.uptimeSeconds / 3600)} 小时 {Math.floor((about.data.uptimeSeconds % 3600) / 60)} 分
+              </p>
+            )}
+          </>
+        )}
       </div>
       <div className="rounded-lg border bg-card">
         <div className="border-b px-4 py-3">
@@ -252,6 +315,11 @@ export function SystemPage() {
     return () => window.removeEventListener("hashchange", on);
   }, []);
   const c = CATS.find((x) => x.id === loc.cat) ?? CATS[0];
+  const config = useQuery(async () => {
+    const snap = await api.get<ConfigSnapshot>("/api/config");
+    setAutoValues(Object.fromEntries(Object.entries(snap.automatic).flatMap(([k, a]) => (a ? [[k, a.value]] : []))));
+    return snap;
+  }, []);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="设置" description="全局设置按领域分类。每个端点自己的设置在“OneBot 端点”里。" />
@@ -262,7 +330,13 @@ export function SystemPage() {
           </div>
         </aside>
         <MobileTree cat={c.id} sec={loc.sec} />
-        {c.id === "about" ? <About /> : <CategoryPanel key={c.id} c={c} sec={loc.sec} />}
+        {c.id === "about" ? (
+          <About />
+        ) : config.data ? (
+          <CategoryPanel key={`${c.id}-${config.data.revision}`} c={c} sec={loc.sec} snap={config.data} onSaved={config.setData} />
+        ) : (
+          <div className="rounded-lg border bg-card">{config.error ? <LoadError error={config.error} onRetry={config.reload} /> : <Loading />}</div>
+        )}
       </div>
     </div>
   );

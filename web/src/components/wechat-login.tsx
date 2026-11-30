@@ -1,60 +1,68 @@
 import * as React from "react";
-import { ChevronRight, Loader2, LogOut, PlugZap, RefreshCw, RotateCw, ScrollText, Smartphone, TriangleAlert, Unplug } from "lucide-react";
-import { toast } from "sonner";
+import { ChevronRight, CircleHelp, Loader2, LogOut, PlugZap, RefreshCw, RotateCw, ScrollText, Smartphone, TriangleAlert, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CopyText, Mono, StateBadge, fmtTime } from "@/components/common";
 import { Avatar } from "@/components/badges";
-import { account } from "@/lib/mock";
-import { REASON, advance, setDaemon, setSession, useDaemon, useSession, type LoginStep } from "@/lib/session";
+import {
+  REASON,
+  cancelLogin,
+  clientAction,
+  ensureLogin,
+  refreshLogin,
+  reloadClient,
+  useAccount,
+  useBusy,
+  useDaemon,
+  useLive,
+  useLogin,
+  useSession,
+  type LoginStep,
+} from "@/lib/session";
+import type { LoginAttempt } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-/** 占位图案，不是真实二维码。 */
-export function FakeQR({ className }: { className?: string }) {
-  const cells: React.ReactNode[] = [];
-  let s = 7;
-  for (let y = 0; y < 25; y++)
-    for (let x = 0; x < 25; x++) {
-      s = (s * 1103515245 + 12345) & 0x7fffffff;
-      const finder = (x < 7 && y < 7) || (x > 17 && y < 7) || (x < 7 && y > 17);
-      if (finder) continue;
-      if (s % 3 === 0) cells.push(<rect key={`${x}-${y}`} x={x} y={y} width="1" height="1" />);
-    }
-  const finder = (x: number, y: number) => (
-    <g key={`f${x}${y}`}>
-      <rect x={x} y={y} width="7" height="7" />
-      <rect x={x + 1} y={y + 1} width="5" height="5" fill="white" />
-      <rect x={x + 2} y={y + 2} width="3" height="3" />
-    </g>
-  );
-  return (
-    <svg viewBox="-2 -2 29 29" className={cn("size-48 rounded-md bg-white p-1", className)} role="img" aria-label="示例二维码">
-      <g fill="#111">
-        {cells}
-        {finder(0, 0)}
-        {finder(18, 0)}
-        {finder(0, 18)}
-      </g>
-    </svg>
-  );
-}
-
-export function useCountdown(seconds: number, key: unknown) {
-  const [left, setLeft] = React.useState(seconds);
+/** 有效期倒计时，跟随登录尝试的 expiresAt；没有截止时间时显示“—”。 */
+export function useCountdown(expiresAt: string | null | undefined) {
+  const left = () => (expiresAt ? Math.max(0, Math.round((Date.parse(expiresAt) - Date.now()) / 1000)) : null);
+  const [value, setValue] = React.useState(left);
   React.useEffect(() => {
-    setLeft(seconds);
-    const t = setInterval(() => setLeft((x) => Math.max(0, x - 1)), 1000);
+    setValue(left());
+    if (!expiresAt) return;
+    const t = setInterval(() => setValue(left()), 1000);
     return () => clearInterval(t);
-  }, [seconds, key]);
-  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expiresAt]);
+  return value === null ? "—" : `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
 }
 
-/** 二维码 + 遮罩（已扫码 / 过期刷新），完整登录卡和总览小卡共用。 */
-export function LoginQR({ step, onRefresh, className }: { step: LoginStep; onRefresh: () => void; className?: string }) {
+/** 当前登录尝试的步骤：有登录尝试时以它为准，否则取会话里的步骤。 */
+export function useLoginStep(fallback: LoginStep) {
+  const login = useLogin();
+  return { login, step: login?.step ?? fallback };
+}
+
+/** 二维码 + 遮罩（已扫码 / 过期刷新），完整登录卡和总览小卡共用。二维码由面板本地地址提供，不暴露上游令牌。 */
+export function LoginQR({ step, login, className }: { step: LoginStep; login: LoginAttempt | null; className?: string }) {
+  const [busy, setBusy] = React.useState(false);
+  const starting = useLive().loginStarting;
+  React.useEffect(() => {
+    if (!login) ensureLogin();
+  }, [login]);
+  const refresh = async () => {
+    setBusy(true);
+    if (login) await refreshLogin(login.id);
+    else ensureLogin(false);
+    setBusy(false);
+  };
   return (
     <div className="relative shrink-0">
-      <div className={cn(step !== "awaiting_scan" && "opacity-25 blur-[1px]")}>
-        <FakeQR className={className} />
+      <div className={cn((step !== "awaiting_scan" || (!login && !starting)) && "opacity-25 blur-[1px]")}>
+        {login ? (
+          <img key={login.qrUrl} src={login.qrUrl} alt="微信登录二维码" className={cn("size-48 rounded-md bg-white p-1", className)} onError={() => void reloadClient()} />
+        ) : (
+          <div className={cn("grid size-48 place-items-center rounded-md bg-white p-1 text-sm text-muted-foreground", className)}>加载中…</div>
+        )}
       </div>
       {step === "awaiting_approval" && (
         <div className="absolute inset-0 grid place-items-center">
@@ -64,10 +72,10 @@ export function LoginQR({ step, onRefresh, className }: { step: LoginStep; onRef
           </span>
         </div>
       )}
-      {step === "expired" && (
+      {(step === "expired" || (!login && !starting)) && (
         <div className="absolute inset-0 grid place-items-center">
-          <Button size="sm" onClick={onRefresh}>
-            <RefreshCw />
+          <Button size="sm" onClick={() => void refresh()} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
             刷新
           </Button>
         </div>
@@ -77,12 +85,12 @@ export function LoginQR({ step, onRefresh, className }: { step: LoginStep; onRef
 }
 
 /** 总览里的紧凑扫码区。 */
-function CompactLogin({ step, relogin }: { step: LoginStep; relogin: boolean }) {
-  const [round, setRound] = React.useState(0);
-  const left = useCountdown(300, `${step}-${round}`);
+function CompactLogin({ step: sessionStep, relogin }: { step: LoginStep; relogin: boolean }) {
+  const { login, step } = useLoginStep(sessionStep);
+  const left = useCountdown(login?.expiresAt);
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-      <LoginQR step={step} className="size-36" onRefresh={() => (advance("awaiting_scan"), setRound((r) => r + 1))} />
+      <LoginQR step={step} login={login} className="size-36" />
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <StateBadge domain="operation" state={step === "expired" ? "failed" : step} />
@@ -99,7 +107,7 @@ function CompactLogin({ step, relogin }: { step: LoginStep; relogin: boolean }) 
             </>
           )}
           {step === "awaiting_approval" && "确认前不会更换二维码。"}
-          {step === "expired" && "自动刷新次数已用完，点二维码上的“刷新”重新获取。"}
+          {step === "expired" && "点二维码上的“刷新”重新获取。"}
         </p>
         {relogin && (
           <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
@@ -157,8 +165,11 @@ function StateRow({
 export function WechatAccountCard({ className }: { className?: string }) {
   const s = useSession();
   const d = useDaemon();
+  const account = useAccount();
+  const login = useLogin();
+  const { busy, run } = useBusy();
   const [relogin, setRelogin] = React.useState(false);
-  React.useEffect(() => setRelogin(false), [s.kind]);
+  React.useEffect(() => setRelogin(false), [s?.kind]);
 
   let body: React.ReactNode;
   if (d.kind !== "ready") {
@@ -189,8 +200,8 @@ export function WechatAccountCard({ className }: { className?: string }) {
           title="微信客户端已停止"
           text={`agent-wechat 连续 ${d.attempts} 次启动失败（最后退出码 ${d.exitCode}），已停止自动重启。收发消息暂停，账号状态未知。`}
         >
-          <Button onClick={() => (setDaemon({ kind: "ready" }), toast.success("微信客户端已重启"))} className="w-32">
-            <RotateCw />
+          <Button onClick={() => run("restart", () => clientAction("restart", "已请求重启微信客户端"))} disabled={!!busy} className="w-32">
+            {busy === "restart" ? <Loader2 className="animate-spin" /> : <RotateCw />}
             重启客户端
           </Button>
           <Button variant="outline" asChild className="w-32">
@@ -201,26 +212,29 @@ export function WechatAccountCard({ className }: { className?: string }) {
           </Button>
         </StateRow>
       );
+  } else if (!s) {
+    // daemon 可用但还没读出账号身份：状态未知，不当作“已退出”
+    body = <StateRow icon={CircleHelp} tone="neutral" title="账号状态未知" text="正在读取微信账号的登录状态，读出后自动更新。收发消息暂停。" />;
   } else if (s.kind === "online") {
     body = (
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
-          <Avatar name={account.nickname} size="lg" self />
+          <Avatar name={account?.nickname || "微信"} size="lg" self />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-base font-semibold">{account.nickname}</span>
+              <span className="text-base font-semibold">{account?.nickname || "—"}</span>
               <StateBadge domain="endpoint" state="connected" prefix="在线" />
             </div>
-            <div className="mt-0.5 text-xs text-muted-foreground">在线自 {fmtTime(account.since, true)}</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">在线自 {fmtTime(account?.since, true)}</div>
           </div>
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
           <dt className="text-muted-foreground">微信号</dt>
-          <dd><Mono>{account.alias}</Mono></dd>
+          <dd><Mono>{account?.alias || "—"}</Mono></dd>
           <dt className="text-muted-foreground">wxid</dt>
-          <dd className="min-w-0"><CopyText value={account.wxid} /></dd>
+          <dd className="min-w-0">{account ? <CopyText value={account.wxid} /> : "—"}</dd>
           <dt className="text-muted-foreground">self_id</dt>
-          <dd className="min-w-0"><CopyText value={String(account.selfId)} /></dd>
+          <dd className="min-w-0">{account ? <CopyText value={String(account.selfId)} /> : "—"}</dd>
         </dl>
         {s.firstLoginDone && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ok/8 px-3 py-2 text-sm">
@@ -239,14 +253,14 @@ export function WechatAccountCard({ className }: { className?: string }) {
       <div className="flex flex-col gap-3">
         <CompactLogin step={s.step} relogin />
         <div>
-          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setRelogin(false)}>
+          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => (login && void cancelLogin(login.id), setRelogin(false))}>
             取消
           </Button>
         </div>
       </div>
     ) : (
-      <StateRow icon={LogOut} tone="error" title="账号已退出" text={`${REASON[s.reason].title}（${fmtTime(s.at, true)}）。收发消息已暂停，资料和 ID 映射都保留。`}>
-        <Button className="w-32" onClick={() => setRelogin(true)}>
+      <StateRow icon={LogOut} tone="error" title="账号已退出" text={`${REASON[s.reason]?.title ?? s.reason}（${fmtTime(s.at, true)}）。收发消息已暂停，资料和 ID 映射都保留。`}>
+        <Button className="w-32" onClick={() => (ensureLogin(false), setRelogin(true))}>
           重新登录
         </Button>
         <Button variant="outline" asChild className="w-32 justify-between">
@@ -260,8 +274,8 @@ export function WechatAccountCard({ className }: { className?: string }) {
   } else if (s.kind === "disconnected") {
     body = (
       <StateRow icon={Unplug} tone="neutral" title="已断开连接" text={`${fmtTime(s.at, true)} 手动断开，登录信息保留，重新连接不需要扫码。`}>
-        <Button className="w-32" onClick={() => (setSession({ kind: "online" }), toast.success("已重新连接"))}>
-          <PlugZap />
+        <Button className="w-32" disabled={!!busy} onClick={() => run("connect", () => clientAction("connect", "已重新连接"))}>
+          {busy === "connect" ? <Loader2 className="animate-spin" /> : <PlugZap />}
           重新连接
         </Button>
       </StateRow>
@@ -269,8 +283,8 @@ export function WechatAccountCard({ className }: { className?: string }) {
   } else {
     body = (
       <StateRow icon={Loader2} spin tone="progress" title="连接中断，正在自动重连" text={`第 ${s.attempt} 次重试，${s.nextRetrySec} 秒后再试。登录仍然有效，恢复后补发期间的消息。`}>
-        <Button variant="outline" className="w-32" onClick={() => setSession({ kind: "disconnected", at: new Date().toISOString() })}>
-          <Unplug />
+        <Button variant="outline" className="w-32" disabled={!!busy} onClick={() => run("disconnect", () => clientAction("disconnect", "已停止重连"))}>
+          {busy === "disconnect" ? <Loader2 className="animate-spin" /> : <Unplug />}
           停止重连
         </Button>
       </StateRow>

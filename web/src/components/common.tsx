@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { LEVEL_LABEL, STATE_LEVEL, stateLabel, type Level } from "@/lib/catalog";
 import { Label } from "@/components/ui/label";
+import { errorText } from "@/lib/api";
 
 const LEVEL_CLASS: Record<Level, string> = {
   ok: "text-ok bg-ok/10 border-ok/25",
@@ -163,13 +164,50 @@ export function fmtNum(n: number) {
   return n.toLocaleString("zh-CN");
 }
 
-export function ExampleNote() {
+/** 卡片首次取数：居中的“加载中…”，min-h 先占位避免跳动（规范 §6）。 */
+export function Loading({ className }: { className?: string }) {
+  return <p className={cn("grid min-h-32 place-items-center py-8 text-center text-sm text-muted-foreground", className)}>加载中…</p>;
+}
+
+/** 单张卡片取数失败：只在卡片内显示说明和“重试”（规范 §7）。 */
+export function LoadError({ error, onRetry, className }: { error: unknown; onRetry: () => void; className?: string }) {
   return (
-    <span className="rounded border border-dashed px-1.5 py-px text-[11px] text-muted-foreground" title="MVP 阶段的数据均为合成示例">
-      示例数据
+    <div className={cn("flex min-h-32 flex-col items-center justify-center gap-3 py-8 text-center text-sm", className)} role="alert">
+      <p className="text-muted-foreground">加载失败：{errorText(error)}</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        重试
+      </Button>
+    </div>
+  );
+}
+
+/** SSE 重连中：在对应卡片标注，不清空已有数据（规范 §7）。 */
+export function Reconnecting() {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-progress">
+      <Dot level="progress" pulse />
+      连接中断，正在重连
     </span>
   );
 }
+
+export function Brand() {
+  return (
+    <div className="flex items-center gap-2 px-3 py-3">
+      <svg viewBox="0 0 24 24" className="size-6 text-primary" aria-hidden>
+        <circle cx="8" cy="8" r="3.2" fill="currentColor" opacity="0.9" />
+        <path d="M3 14.5c4-2 7 2 11 0s5-2 7-1" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M5 19c3-1.4 6 1.2 9 0s4.5-1.2 6-.6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" opacity="0.55" />
+      </svg>
+      <div className="leading-tight">
+        <div className="text-[15px] font-semibold tracking-tight">Solwind</div>
+        <div className="text-[11px] text-muted-foreground">WeChat · OneBot v11</div>
+      </div>
+    </div>
+  );
+}
+
+export const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
 
 /**
  * 实时流的暂停/继续（运行日志、实时活动共用）。数据流一直在收，只更新列表区域，不刷新整页；

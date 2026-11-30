@@ -1,22 +1,24 @@
 import * as React from "react";
-import { RefreshCw, Search, Users } from "lucide-react";
+import { Loader2, RefreshCw, Search, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CopyText, Mono, PageHeader, fmtNum, fmtTime } from "@/components/common";
+import { CopyText, LoadError, Loading, Mono, PageHeader, fmtNum, fmtTime } from "@/components/common";
 import { Avatar, MiniBar, PeerBadge, RoleBadge, ThreadBadge } from "@/components/badges";
-import { DataTable, type Column } from "@/components/data-table";
+import { DataTable, type Column, type RemotePaging } from "@/components/data-table";
 import { THREAD_KINDS, threadKind } from "@/lib/catalog";
-import { chats as seed, endpoints, type Chat } from "@/lib/mock";
+import type { Chat, Page } from "@/lib/types";
+import { api, errorText, seg, useQuery } from "@/lib/api";
+import { useEndpoints } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
-function ForwardSelect({ c, onChange }: { c: Chat; onChange: (v: Chat["forward"]) => void }) {
+function ForwardSelect({ c, onChange, disabled }: { c: Chat; onChange: (v: Chat["forward"]) => void; disabled?: boolean }) {
   const def = threadKind(c.kind).defaultForward;
   const dot = (on: boolean) => <span className={cn("size-2 shrink-0 rounded-full", on ? "bg-ok" : "bg-neutral")} />;
   const effective = c.forward === "on" || (c.forward === "default" && def);
   return (
-    <Select value={c.forward} onValueChange={(v) => onChange(v as Chat["forward"])}>
+    <Select value={c.forward} onValueChange={(v) => onChange(v as Chat["forward"])} disabled={disabled}>
       <SelectTrigger aria-label={`${c.name} 的转发设置`} className={cn("h-9 w-40 text-sm", c.forward !== "default" && "border-primary/40 bg-primary/5")}>
         <span className="flex items-center gap-2">
           {dot(effective)}
@@ -33,6 +35,7 @@ function ForwardSelect({ c, onChange }: { c: Chat; onChange: (v: Chat["forward"]
 }
 
 function Effective({ c }: { c: Chat }) {
+  const endpoints = useEndpoints();
   const on = c.forward === "on" || (c.forward === "default" && threadKind(c.kind).defaultForward);
   if (!on) return <span className="text-xs text-muted-foreground">不转发</span>;
   return (
@@ -48,13 +51,61 @@ function Effective({ c }: { c: Chat }) {
   );
 }
 
+/** 列 id → 后端排序字段（Chat DTO 字段名）。 */
+const SORT_FIELD: Record<string, string> = { name: "name", id: "id", num: "num", members: "members", role: "myRole", in24h: "in24h", last: "lastAt" };
+const PAGE_SIZES = [10, 20, 50];
+
 export function ChatsPage() {
-  const [list, setList] = React.useState<Chat[]>(seed);
   const [kind, setKind] = React.useState("all");
   const [q, setQ] = React.useState("");
-  const rows = list.filter((c) => (kind === "all" || c.kind === kind) && (!q || `${c.name}${c.id}${c.num}`.toLowerCase().includes(q.toLowerCase())));
-  const max = Math.max(...list.map((c) => c.in24h));
-  const setForward = (id: string, v: Chat["forward"]) => setList((l) => l.map((x) => (x.id === id ? { ...x, forward: v } : x)));
+  const [query, setQuery] = React.useState("");
+  const [page, setPage] = React.useState(0);
+  const [size, setSize] = React.useState(PAGE_SIZES[0]);
+  const [sort, setSort] = React.useState<RemotePaging["sort"]>(null);
+  const [saving, setSaving] = React.useState<string | null>(null);
+  const [syncing, setSyncing] = React.useState(false);
+  React.useEffect(() => {
+    const t = setTimeout(() => setQuery(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  React.useEffect(() => setPage(0), [kind, query, size, sort]);
+  const data = useQuery(
+    () =>
+      api.get<Page<Chat>>("/api/chats", {
+        page: page + 1,
+        pageSize: size,
+        q: query,
+        kind: kind === "all" ? undefined : kind,
+        sort: sort ? SORT_FIELD[sort.id] : undefined,
+        order: sort ? (sort.dir === 1 ? "asc" : "desc") : undefined,
+      }),
+    [page, size, query, kind, sort],
+  );
+  const list = data.data?.items ?? [];
+  const rows = list;
+  const max = Math.max(1, ...list.map((c) => c.in24h));
+  const setForward = async (c: Chat, v: Chat["forward"]) => {
+    setSaving(c.id);
+    try {
+      const next = await api.patch<Chat>(`/api/chats/${seg(c.id)}`, { forward: v });
+      if (data.data) data.setData({ ...data.data, items: data.data.items.map((x) => (x.id === c.id ? next : x)) });
+    } catch (e) {
+      toast.error(`${c.name} 的转发设置保存失败`, { description: errorText(e) });
+    } finally {
+      setSaving(null);
+    }
+  };
+  const sync = async () => {
+    setSyncing(true);
+    try {
+      await api.post<{ operationId: string }>("/api/chats/sync");
+      toast.success("已请求同步联系人与群", { description: "在后台进行，完成后刷新列表即可看到。" });
+    } catch (e) {
+      toast.error("同步请求失败", { description: errorText(e) });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const columns: Column<Chat>[] = [
     {
@@ -98,19 +149,22 @@ export function ChatsPage() {
       header: "消息 · 24h",
       align: "right",
       sort: (c) => c.in24h,
-      cell: (c) => (
-        <span className="flex items-center justify-end gap-2">
-          <MiniBar value={c.in24h} max={max} />
-          <span className="w-9 text-right font-medium tabular">{fmtNum(c.in24h)}</span>
-        </span>
-      ),
+      // 后端尚未提供会话的 24h 计数时为 0：显示“—”，不显示假数字
+      cell: (c) =>
+        c.in24h ? (
+          <span className="flex items-center justify-end gap-2">
+            <MiniBar value={c.in24h} max={max} />
+            <span className="w-9 text-right font-medium tabular">{fmtNum(c.in24h)}</span>
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
     },
     { id: "last", header: "最近消息", sort: (c) => c.lastAt, cell: (c) => <Mono className="text-muted-foreground">{fmtTime(c.lastAt, true)}</Mono> },
-    { id: "forward", header: "转发设置", pinned: true, cell: (c) => <ForwardSelect c={c} onChange={(v) => setForward(c.id, v)} /> },
+    { id: "forward", header: "转发设置", pinned: true, cell: (c) => <ForwardSelect c={c} disabled={saving === c.id} onChange={(v) => void setForward(c, v)} /> },
     { id: "effective", header: "实际转发到", hidden: true, cell: (c) => <Effective c={c} /> },
   ];
 
-  const counts = Object.fromEntries(THREAD_KINDS.map((t) => [t.id, list.filter((c) => c.kind === t.id).length]));
 
   return (
     <div className="flex flex-col gap-4">
@@ -118,20 +172,22 @@ export function ChatsPage() {
         title="会话与 ID"
         description="每个会话的类型、OneBot 数字号和单独的转发设置。搜索框可直接输入 wxid 或数字号查对应关系。"
         actions={
-          <Button variant="outline" size="sm" onClick={() => toast("已请求同步", { description: "MVP 示例：未连接后端。" })}>
-            <RefreshCw />
+          <Button variant="outline" size="sm" disabled={syncing} onClick={() => void sync()}>
+            {syncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
             同步联系人与群
           </Button>
         }
       />
       <DataTable
+        remote={{ total: data.data?.total ?? 0, page, size, onPage: setPage, onSize: setSize, sort, onSort: setSort }}
+        pageSizes={PAGE_SIZES}
         rows={rows}
         columns={columns}
         rowKey={(c) => c.id}
         storageKey="chats"
         minWidth={980}
         rowClassName={(c) => (c.forward === "off" ? "text-muted-foreground" : undefined)}
-        empty="没有符合条件的会话。"
+        empty={!data.data ? data.error ? <LoadError error={data.error} onRetry={data.reload} className="min-h-0 py-0" /> : <Loading className="min-h-0 py-0" /> : query || kind !== "all" ? "没有符合条件的会话。" : "还没有会话。点“同步联系人与群”从微信拉取。"}
         toolbar={
           <>
             <div className="relative w-full sm:w-80">
@@ -143,10 +199,10 @@ export function ChatsPage() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">全部类型（{list.length}）</SelectItem>
+                <SelectItem value="all">全部类型</SelectItem>
                 {THREAD_KINDS.map((t) => (
                   <SelectItem key={t.id} value={t.id}>
-                    {t.name}（{counts[t.id]}）
+                    {t.name}
                   </SelectItem>
                 ))}
               </SelectContent>

@@ -98,8 +98,15 @@ const catalogFor = (key: string) => {
 
 export type Values = Record<string, unknown>;
 
+/** 后端推算的自动值（ConfigSnapshot.automatic），覆盖浏览器侧的推算。 */
+let AUTO: Record<string, string> = {};
+export function setAutoValues(values: Record<string, string>) {
+  AUTO = values;
+}
+
 /** 由运行环境推算的默认值（回显给用户看，保存时仍记为“自动”） */
 export function autoValue(item: ConfigItem): string | undefined {
+  if (AUTO[item.key] !== undefined) return AUTO[item.key];
   if (item.auto === "media-base") return `${location.origin}/media/`;
   return undefined;
 }
@@ -114,18 +121,32 @@ function initial(item: ConfigItem): unknown {
   return item.default ?? "";
 }
 
+/** 表单值 + 改动集合。reset 回到已保存的值（放弃修改），commit 把当前值记为已保存。 */
 export function useConfigValues(items: ConfigItem[], seed?: Values) {
-  const [values, setValues] = React.useState<Values>(() => {
+  const [base, setBase] = React.useState<Values>(() => {
     const v: Values = {};
-    for (const i of items) v[i.key] = seed && i.key in seed ? seed[i.key] : initial(i);
+    for (const i of items) v[i.key] = seed && i.key in seed && seed[i.key] !== undefined ? seed[i.key] : initial(i);
     return v;
   });
+  const [values, setValues] = React.useState<Values>(base);
   const [dirty, setDirty] = React.useState<Set<string>>(new Set());
   const set = (key: string, value: unknown) => {
     setValues((v) => ({ ...v, [key]: value }));
     setDirty((d) => new Set(d).add(key));
   };
-  return { values, set, dirty, reset: () => setDirty(new Set()) };
+  return {
+    values,
+    set,
+    dirty,
+    reset: () => {
+      setValues(base);
+      setDirty(new Set());
+    },
+    commit: () => {
+      setBase(values);
+      setDirty(new Set());
+    },
+  };
 }
 
 function Chips({ options, value, onChange, disabled }: { options: { id: string; name: string }[]; value: string[]; onChange: (v: string[]) => void; disabled?: boolean }) {
@@ -235,6 +256,12 @@ export function ConfigControl({ item, value, onChange }: { item: ConfigItem; val
   );
 }
 
+/** 取 0 时有特殊含义的数字项：沿用“自动”标记的样式说明当前值。 */
+const ZERO_MEANING: Record<string, string> = {
+  "media.upload.maxBytes": "0 · 跟随上游（agent-wechat 报告的各类型上限）",
+  "endpoints[].maxPayloadBytes": "0 · 自动（上传上限 ×1.4 + 64 KiB）",
+};
+
 export function ConfigField({ item, value, onChange, dirty }: { item: ConfigItem; value: unknown; onChange: (v: unknown) => void; dirty?: boolean }) {
   const hint = [item.range, item.why].filter(Boolean).join(" · ");
   return (
@@ -251,6 +278,11 @@ export function ConfigField({ item, value, onChange, dirty }: { item: ConfigItem
       }
     >
       <ConfigControl item={item} value={value} onChange={onChange} />
+      {ZERO_MEANING[item.key] && Number(value) === 0 && (
+        <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="rounded-md bg-ok/10 px-1.5 py-0.5 text-ok ring-1 ring-ok/20 ring-inset">{ZERO_MEANING[item.key]}</span>
+        </div>
+      )}
       {item.auto && (
         <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
           {value === autoValue(item) ? (

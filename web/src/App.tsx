@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   Activity,
-  ChevronDown,
   Loader2,
   Unplug,
   ArrowUpRight,
@@ -24,10 +23,12 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Dot } from "@/components/common";
-import { SCENARIOS, REASON, setDaemon, useDaemon, useSession } from "@/lib/session";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { account, endpoints, sends } from "@/lib/mock";
+import { Brand, Dot, LoadError } from "@/components/common";
+import { toast } from "sonner";
+import { REASON, applyClient, startLive, stopLive, useAccount, useDaemon, useEndpoints, useOverview, useSession } from "@/lib/session";
+import { api, errorText, loadSession, logout, useAuth } from "@/lib/api";
+import type { ClientState, Endpoint } from "@/lib/types";
+import { LoginPage } from "@/pages/login";
 import { OverviewPage } from "@/pages/overview";
 import { MessagesPage } from "@/pages/messages";
 import { SendsPage } from "@/pages/sends";
@@ -40,11 +41,17 @@ import { DebugPage } from "@/pages/debug";
 
 export type Route = "overview" | "messages" | "sends" | "logs" | "client" | "endpoints" | "chats" | "system" | "debug";
 
+interface NavCounts {
+  review: number;
+  badEndpoints: number;
+}
+const badEndpoints = (list: Endpoint[]) => list.filter((e) => e.enabled && ["reconnecting", "error", "auth_failed"].includes(e.state));
+
 interface NavItem {
   route: Route;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  count?: () => number | null;
+  count?: (c: NavCounts) => number | null;
   countLevel?: "review" | "error";
 }
 
@@ -58,7 +65,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
         route: "sends",
         label: "发送记录",
         icon: Send,
-        count: () => sends.filter((s) => s.state === "needs_review").length || null,
+        count: (c) => c.review || null,
         countLevel: "review",
       },
       { route: "logs", label: "运行日志", icon: ScrollText },
@@ -72,7 +79,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
         route: "endpoints",
         label: "OneBot 端点",
         icon: Cable,
-        count: () => endpoints.filter((e) => e.enabled && ["reconnecting", "error", "auth_failed"].includes(e.state)).length || null,
+        count: (c) => c.badEndpoints || null,
         countLevel: "error",
       },
       { route: "chats", label: "会话与 ID", icon: Users },
@@ -122,23 +129,9 @@ function useTheme() {
   return { dark, toggle };
 }
 
-function Brand() {
-  return (
-    <div className="flex items-center gap-2 px-3 py-3">
-      <svg viewBox="0 0 24 24" className="size-6 text-primary" aria-hidden>
-        <circle cx="8" cy="8" r="3.2" fill="currentColor" opacity="0.9" />
-        <path d="M3 14.5c4-2 7 2 11 0s5-2 7-1" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        <path d="M5 19c3-1.4 6 1.2 9 0s4.5-1.2 6-.6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" opacity="0.55" />
-      </svg>
-      <div className="leading-tight">
-        <div className="text-[15px] font-semibold tracking-tight">Solwind</div>
-        <div className="text-[11px] text-muted-foreground">WeChat · OneBot v11</div>
-      </div>
-    </div>
-  );
-}
-
 function Nav({ route, onNavigate }: { route: Route; onNavigate?: () => void }) {
+  const overview = useOverview();
+  const counts: NavCounts = { review: overview?.metrics.needsReview ?? 0, badEndpoints: badEndpoints(overview?.endpoints ?? []).length };
   return (
     <nav className="flex flex-col gap-5 px-3 py-3">
       {NAV.map((g) => (
@@ -147,7 +140,7 @@ function Nav({ route, onNavigate }: { route: Route; onNavigate?: () => void }) {
           <ul className="flex flex-col gap-1">
             {g.items.map((item) => {
               const active = item.route === route;
-              const count = item.count?.();
+              const count = item.count?.(counts);
               return (
                 <li key={item.route}>
                   <a
@@ -181,11 +174,22 @@ function Nav({ route, onNavigate }: { route: Route; onNavigate?: () => void }) {
   );
 }
 
+let aboutVersion: Promise<string> | null = null;
+function useVersion() {
+  const [v, setV] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    aboutVersion ??= api.get<{ version: string }>("/api/about").then((a) => a.version);
+    aboutVersion.then(setV, () => (aboutVersion = null));
+  }, []);
+  return v;
+}
+
 function SidebarFooter() {
+  const version = useVersion();
   return (
     <div className="border-t p-3 text-xs text-muted-foreground">
       <div className="flex items-center justify-between">
-        <span>solwind 0.1.0-mvp</span>
+        <span>solwind {version ?? "—"}</span>
         <a className="inline-flex items-center gap-0.5 hover:text-foreground" href="#/system?cat=about">
           关于
           <ArrowUpRight className="size-3" />
@@ -198,14 +202,22 @@ function SidebarFooter() {
 function TopBar({ onMenu, theme }: { onMenu: () => void; theme: ReturnType<typeof useTheme> }) {
   const session = useSession();
   const daemon = useDaemon();
+  const account = useAccount();
+  const endpoints = useEndpoints();
   const down = daemon.kind !== "ready";
-  const online = !down && session.kind === "online";
+  const online = !down && session?.kind === "online";
+  // daemon 不可用或身份未读出时账号状态未知，不显示成“已退出”
   const statusText = down
     ? daemon.kind === "stopped"
       ? "微信客户端已停止"
-      : "微信客户端重启中"
-    : { online: "在线", first_run: "未登录", signed_out: "已退出登录", disconnected: "已断开", reconnecting: "重连中" }[session.kind];
-  const bad = endpoints.filter((e) => e.enabled && ["reconnecting", "error", "auth_failed"].includes(e.state));
+      : daemon.kind === "starting"
+        ? "微信客户端启动中"
+        : "微信客户端重启中"
+    : session
+      ? { online: "在线", first_run: "未登录", signed_out: "已退出登录", disconnected: "已断开", reconnecting: "重连中" }[session.kind]
+      : "状态未知";
+  const bad = badEndpoints(endpoints);
+  const enabled = endpoints.filter((e) => e.enabled);
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-background/90 px-3 backdrop-blur sm:px-5">
       <Button variant="ghost" size="icon-sm" className="lg:hidden" onClick={onMenu} aria-label="打开导航">
@@ -213,24 +225,23 @@ function TopBar({ onMenu, theme }: { onMenu: () => void; theme: ReturnType<typeo
       </Button>
       <a href="#/client" className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent">
         <Dot
-          level={online ? "ok" : down ? (daemon.kind === "stopped" ? "error" : "progress") : session.kind === "reconnecting" ? "progress" : session.kind === "disconnected" ? "neutral" : "error"}
-          pulse={(down && daemon.kind !== "stopped") || (!down && session.kind === "reconnecting")}
+          level={online ? "ok" : down ? (daemon.kind === "stopped" ? "error" : "progress") : !session ? "neutral" : session.kind === "reconnecting" ? "progress" : session.kind === "disconnected" ? "neutral" : "error"}
+          pulse={(down && daemon.kind !== "stopped") || (!down && session?.kind === "reconnecting")}
         />
-        <span className="truncate text-sm font-medium">{session.kind === "first_run" ? "未登录微信" : account.nickname}</span>
-        <span className={cn("hidden truncate text-xs sm:inline", online ? "text-muted-foreground" : "font-medium text-error")}>{statusText}</span>
+        <span className="truncate text-sm font-medium">{session?.kind === "first_run" ? "未登录微信" : (account?.nickname ?? "微信账号")}</span>
+        <span className={cn("hidden truncate text-xs sm:inline", online || (!down && !session) ? "text-muted-foreground" : "font-medium text-error")}>{statusText}</span>
       </a>
       <span className="hidden h-4 w-px bg-border sm:block" />
       <a href="#/endpoints" className="hidden items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent sm:flex">
         <Activity className="size-3.5" />
-        {endpoints.filter((e) => e.enabled).length - bad.length}/{endpoints.filter((e) => e.enabled).length} 端点正常
+        {enabled.length - bad.length}/{enabled.length} 端点正常
         {bad.length > 0 && <span className="text-error">· {bad.map((b) => b.name).join("、")} 异常</span>}
       </a>
       <div className="ml-auto flex items-center gap-1.5">
-        <ScenarioMenu />
         <Button variant="ghost" size="icon-sm" onClick={theme.toggle} aria-label={theme.dark ? "切换到浅色" : "切换到深色"}>
           {theme.dark ? <Sun /> : <Moon />}
         </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="退出管理面板">
+        <Button variant="ghost" size="icon-sm" aria-label="退出管理面板" onClick={() => void logout()}>
           <LogOut />
         </Button>
       </div>
@@ -238,55 +249,47 @@ function TopBar({ onMenu, theme }: { onMenu: () => void; theme: ReturnType<typeo
   );
 }
 
-/** 示例数据菜单：MVP 用来模拟上游事件，真实环境由 agent-wechat 事件触发。 */
-function ScenarioMenu() {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className="inline-flex items-center gap-1 rounded border border-dashed px-1.5 py-px text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground">
-          示例数据
-          <ChevronDown className="size-3" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuLabel className="font-normal">MVP 演示：模拟 agent-wechat 事件。真实环境中这些状态由上游事件自动触发。</DropdownMenuLabel>
-        {(["账号", "登录过程", "内置 daemon"] as const).map((g) => (
-          <React.Fragment key={g}>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>{g}</DropdownMenuLabel>
-            {SCENARIOS.filter((x) => x.group === g).map((x) => (
-              <DropdownMenuItem key={x.id} onSelect={() => { x.run(); if (g !== "登录过程" && !["online", "d-ready"].includes(x.id)) navigate("overview"); }}>
-                {x.label}
-              </DropdownMenuItem>
-            ))}
-          </React.Fragment>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 /** 账号不在线或内置 daemon 不可用时，其他页面顶部显示的状态条。总览和微信客户端页已有完整状态卡，不重复显示。 */
 function SessionBanner({ route }: { route: Route }) {
   const s = useSession();
   const d = useDaemon();
-  if (route === "client" || route === "overview") return null;
+  const overview = useOverview();
+  const [busy, setBusy] = React.useState(false);
+  if (route === "client" || route === "overview" || !overview) return null;
   if (d.kind !== "ready") {
     const stopped = d.kind === "stopped";
+    const restart = async () => {
+      setBusy(true);
+      try {
+        applyClient(await api.post<ClientState>("/api/client/restart"));
+        toast.success("已请求重启微信客户端");
+      } catch (e) {
+        toast.error("重启失败", { description: errorText(e) });
+      } finally {
+        setBusy(false);
+      }
+    };
     return (
       <div className={cn("flex flex-wrap items-center gap-2 border-b px-4 py-2 text-sm sm:px-6", stopped ? "border-error/30 bg-error/8" : "border-progress/30 bg-progress/8")} role="status">
         {stopped ? <Unplug className="size-4 shrink-0 text-error" /> : <Loader2 className="size-4 shrink-0 animate-spin text-progress" />}
-        <span className="min-w-0 flex-1">{stopped ? "微信客户端（agent-wechat）已停止，收发消息暂停。" : "微信客户端（agent-wechat）意外退出，正在自动重启。"}</span>
-        <Button size="sm" variant={stopped ? "default" : "outline"} className="min-w-24" onClick={() => (stopped ? setDaemon({ kind: "ready" }) : navigate("client"))}>
+        <span className="min-w-0 flex-1">
+          {stopped
+            ? "微信客户端（agent-wechat）已停止，收发消息暂停，账号状态未知。"
+            : d.kind === "starting"
+              ? "微信客户端（agent-wechat）正在启动，账号状态暂时未知。"
+              : "微信客户端（agent-wechat）意外退出，正在自动重启，账号状态暂时未知。"}
+        </span>
+        <Button size="sm" variant={stopped ? "default" : "outline"} className="min-w-24" disabled={busy} onClick={() => (stopped ? void restart() : navigate("client"))}>
+          {busy && <Loader2 className="animate-spin" />}
           {stopped ? "重启" : "查看"}
         </Button>
       </div>
     );
   }
-  if (s.kind === "online") return null;
+  if (!s || s.kind === "online") return null;
   const cfg = {
     first_run: { cls: "border-primary/30 bg-primary/8 text-foreground", icon: Smartphone, text: "还没有登录微信。扫码登录后才能收发消息。", action: "去登录" },
-    signed_out: { cls: "border-error/30 bg-error/8", icon: LogOut, text: s.kind === "signed_out" ? `微信已退出登录：${REASON[s.reason].title}。收发消息已暂停。` : "", action: "重新登录" },
+    signed_out: { cls: "border-error/30 bg-error/8", icon: LogOut, text: s.kind === "signed_out" ? `微信已退出登录：${REASON[s.reason]?.title ?? s.reason}。收发消息已暂停。` : "", action: "重新登录" },
     disconnected: { cls: "border-border bg-muted", icon: Unplug, text: "已手动断开与微信的连接，登录信息保留。", action: "重新连接" },
     reconnecting: { cls: "border-progress/30 bg-progress/8", icon: Loader2, text: "与微信的连接中断，正在自动重连，不需要操作。", action: "查看" },
   }[s.kind];
@@ -301,7 +304,36 @@ function SessionBanner({ route }: { route: Route }) {
   );
 }
 
+/** 面板会话门：未登录显示登录页（路由保留在地址栏，登录后回到原页面）。 */
 export default function App() {
+  const auth = useAuth();
+  React.useEffect(() => {
+    void loadSession();
+  }, []);
+  const authed = auth.state === "ready" && auth.session.authenticated;
+  React.useEffect(() => {
+    if (!authed) return;
+    startLive();
+    return stopLive;
+  }, [authed]);
+  if (auth.state === "loading") return <p className="grid min-h-screen place-items-center text-sm text-muted-foreground">加载中…</p>;
+  if (auth.state === "error")
+    return (
+      <div className="grid min-h-screen place-items-center px-4">
+        <LoadError error={auth.error} onRetry={() => void loadSession()} />
+      </div>
+    );
+  if (!auth.session.authenticated)
+    return (
+      <>
+        <LoginPage initialized={auth.session.initialized} />
+        <Toaster position="bottom-right" richColors closeButton />
+      </>
+    );
+  return <Shell />;
+}
+
+function Shell() {
   const route = useRoute();
   const theme = useTheme();
   const [menu, setMenu] = React.useState(false);

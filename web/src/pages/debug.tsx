@@ -37,17 +37,14 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Dot, ExampleNote, LiveStatus, LiveToggle, LevelBadge, Mono, PageHeader, fmtTime } from "@/components/common";
-import { chats, endpoints } from "@/lib/mock";
+import { Dot, LiveStatus, LiveToggle, LevelBadge, LoadError, Loading, Mono, PageHeader, Reconnecting, fmtTime } from "@/components/common";
+import { api, errorText, useQuery } from "@/lib/api";
+import { openStream, type StreamStatus } from "@/lib/sse";
+import { useEndpoints } from "@/lib/session";
+import type { Chat, Endpoint, Page } from "@/lib/types";
 import {
-  ACTIONS,
-  CATEGORIES,
-  GROUP_MEMBERS,
   SUPPORT_LABEL,
-  mockActionRow,
-  mockInbound,
-  mockInvoke,
-  seedActivity,
+  categoriesOf,
   type ActionDoc,
   type ActionParam,
   type ActivityRow,
@@ -61,6 +58,9 @@ type Tab = "tester" | "compose" | "activity" | "api";
 
 export function DebugPage() {
   const [tab, setTab] = React.useState<Tab>("tester");
+  const catalog = useQuery(() => api.get<ActionDoc[]>("/api/debug/actions"), []);
+  const actions = catalog.data ?? [];
+  const pending = !catalog.data && <div className="rounded-lg border bg-card">{catalog.error ? <LoadError error={catalog.error} onRetry={catalog.reload} /> : <Loading />}</div>;
   const [preset, setPreset] = React.useState<{ name: string; nonce: number }>();
   const tryAction = (name: string) => {
     setPreset((p) => ({ name, nonce: (p?.nonce ?? 0) + 1 }));
@@ -68,7 +68,7 @@ export function DebugPage() {
   };
   return (
     <div className="flex flex-col">
-      <PageHeader title="调试" description="接口测试 · 消息构建 · 实时观测 · API 参考。调用走网关的同一个动作分发器，和后端调用结果一致。" actions={<ExampleNote />} />
+      <PageHeader title="调试" description="接口测试 · 消息构建 · 实时观测 · API 参考。调用走网关的同一个动作分发器，和后端调用结果一致。" />
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/8 px-3 py-2 text-sm" role="note">
         <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" />
         <span>
@@ -92,11 +92,11 @@ export function DebugPage() {
           <TabsTrigger value="api">
             <BookOpen />
             API 浏览器
-            <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground tabular in-data-[state=active]:bg-primary-foreground/20 in-data-[state=active]:text-primary-foreground">{ACTIONS.length}</span>
+            <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground tabular in-data-[state=active]:bg-primary-foreground/20 in-data-[state=active]:text-primary-foreground">{actions.length}</span>
           </TabsTrigger>
         </TabsList>
         <TabsContent value="tester" forceMount className="data-[state=inactive]:hidden">
-          <ActionTester preset={preset} />
+          {pending || <ActionTester preset={preset} actions={actions} />}
         </TabsContent>
         <TabsContent value="compose" forceMount className="data-[state=inactive]:hidden">
           <MessageComposer />
@@ -105,7 +105,7 @@ export function DebugPage() {
           <LiveActivity />
         </TabsContent>
         <TabsContent value="api">
-          <ApiBrowser onTry={tryAction} />
+          {pending || <ApiBrowser onTry={tryAction} actions={actions} />}
         </TabsContent>
       </Tabs>
     </div>
@@ -185,13 +185,23 @@ function ActionBadges({ doc }: { doc: ActionDoc }) {
   );
 }
 
-const IDENTITIES = [
+const identitiesOf = (endpoints: Endpoint[]) => [
   { value: "panel", label: "面板", sub: "不经端点权限和过滤，对外身份为 SolWind" },
   ...endpoints.map((e) => ({ value: e.id, label: e.name, sub: e.enabled ? "套用该端点的权限、过滤和对外身份" : "端点已停用，仍可模拟" })),
 ];
 
-const GROUPS = chats.filter((c) => c.kind === "T02" || c.kind === "T03");
-const FRIENDS = chats.filter((c) => c.kind === "T01");
+/** 群和好友候选：取会话列表的前 100 个（GET /api/chats）。群成员没有面板接口，成员号手动填写。 */
+type Target = { num: number; name: string; wxid: string };
+let targetsCache: Promise<{ groups: Target[]; friends: Target[] }> | null = null;
+function useTargets() {
+  const [t, setT] = React.useState<{ groups: Target[]; friends: Target[] }>({ groups: [], friends: [] });
+  React.useEffect(() => {
+    const load = (kind: string) => api.get<Page<Chat>>("/api/chats", { kind, pageSize: 100 }).then((p) => p.items.map((c) => ({ num: c.num, name: c.name, wxid: c.id })));
+    targetsCache ??= Promise.all([load("T02"), load("T03"), load("T01")]).then(([a, b, f]) => ({ groups: [...a, ...b], friends: f }));
+    targetsCache.then(setT, () => (targetsCache = null));
+  }, []);
+  return t;
+}
 
 // —— 测试台 ——
 
@@ -243,8 +253,9 @@ function buildParams(doc: ActionDoc, fields: Record<string, string>): Record<str
 }
 
 function ParamInput({ p, value, onChange }: { p: ActionParam; value: string; onChange: (v: string) => void }) {
-  if (p.role === "group_id" || p.role === "user_id" || p.role === "member_id") {
-    const opts = p.role === "group_id" ? GROUPS.map((c) => ({ num: c.num, name: c.name, wxid: c.id })) : p.role === "user_id" ? FRIENDS.map((c) => ({ num: c.num, name: c.name, wxid: c.id })) : GROUP_MEMBERS;
+  const targets = useTargets();
+  const opts = p.role === "group_id" ? targets.groups : p.role === "user_id" ? targets.friends : [];
+  if ((p.role === "group_id" || p.role === "user_id") && opts.length > 0) {
     return (
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger aria-label={p.name}>
@@ -279,7 +290,7 @@ function ParamInput({ p, value, onChange }: { p: ActionParam; value: string; onC
     );
   }
   if (p.type === "message") return <Textarea value={value} onChange={(e) => onChange(e.target.value)} rows={4} className="font-mono text-[13px]" placeholder='[{"type":"text","data":{"text":"你好"}}]  或去“消息构建”可视化拼装' />;
-  return <Input value={value} onChange={(e) => onChange(e.target.value)} inputMode={p.type === "number" ? "numeric" : undefined} placeholder={p.role === "message_id" ? "可从实时活动里复制" : p.default !== undefined ? `默认 ${String(p.default)}` : undefined} className={p.type === "number" ? "font-mono" : undefined} />;
+  return <Input value={value} onChange={(e) => onChange(e.target.value)} inputMode={p.type === "number" ? "numeric" : undefined} placeholder={p.role === "message_id" ? "可从实时活动里复制" : p.role === "member_id" ? "成员的 OneBot 号" : p.default !== undefined ? `默认 ${String(p.default)}` : undefined} className={p.type === "number" ? "font-mono" : undefined} />;
 }
 
 /** 文件来源：URL / 网关机器上的白名单路径 / 浏览器上传（先写到网关调试暂存目录）。 */
@@ -302,10 +313,15 @@ function FileSource({ value, onChange }: { value: string; onChange: (v: string) 
               const f = e.target.files?.[0];
               if (!f) return;
               setUploading(true);
-              setTimeout(() => {
-                onChange(`file:///var/lib/solwind/debug-upload/${Math.random().toString(16).slice(2, 10)}__${f.name}`);
-                setUploading(false);
-              }, 600);
+              const form = new FormData();
+              form.append("file", f, f.name);
+              api
+                .upload<{ file: string }>("/api/debug/upload", form)
+                .then((r) => onChange(r.file), (err) => toast.error("上传失败", { description: errorText(err) }))
+                .finally(() => {
+                  setUploading(false);
+                  e.target.value = "";
+                });
             }}
           />
           <Button type="button" variant="outline" size="sm" onClick={() => inputRef.current?.click()} disabled={uploading}>
@@ -354,7 +370,9 @@ function SendTracker({ stages }: { stages: NonNullable<InvokeResult["sendStages"
   );
 }
 
-function ActionTester({ preset }: { preset?: { name: string; nonce: number } }) {
+function ActionTester({ preset, actions }: { preset?: { name: string; nonce: number }; actions: ActionDoc[] }) {
+  const IDENTITIES = identitiesOf(useEndpoints());
+  const CATEGORIES = categoriesOf(actions);
   const [identity, setIdentity] = React.useState("panel");
   const [actionName, setActionName] = React.useState("get_login_info");
   const [mode, setMode] = React.useState<"form" | "json">("form");
@@ -366,7 +384,7 @@ function ActionTester({ preset }: { preset?: { name: string; nonce: number } }) 
   const [history, setHistory] = React.useState<HistoryRec[]>(loadHistory);
   const [showHistory, setShowHistory] = React.useState(false);
 
-  const doc = ACTIONS.find((a) => a.name === actionName);
+  const doc = actions.find((a) => a.name === actionName);
   React.useEffect(() => {
     if (!preset) return;
     setActionName(preset.name);
@@ -393,15 +411,26 @@ function ActionTester({ preset }: { preset?: { name: string; nonce: number } }) 
     }
     setRunning(true);
     setResult(null);
-    setTimeout(() => {
-      const r = mockInvoke(doc.name, params);
-      setResult(r);
-      setRunning(false);
-      const rec: HistoryRec = { at: Date.now(), identity, action: doc.name, params, ok: r.response.status === "ok", ms: r.ms };
-      const next = [rec, ...history].slice(0, 50);
-      setHistory(next);
-      saveHistory(next);
-    }, 250);
+    const started = Date.now();
+    api
+      .post<InvokeResult>("/api/debug/invoke", { action: doc.name, params, ...(identity === "panel" ? {} : { as_endpoint: identity }) })
+      .then(
+        (r) => {
+          setResult(r);
+          const rec: HistoryRec = { at: Date.now(), identity, action: doc.name, params, ok: r.response.status === "ok", ms: r.ms };
+          const next = [rec, ...history].slice(0, 50);
+          setHistory(next);
+          saveHistory(next);
+        },
+        (e) => {
+          setResult({ error: errorText(e) });
+          const rec: HistoryRec = { at: Date.now(), identity, action: doc.name, params, ok: false, ms: Date.now() - started };
+          const next = [rec, ...history].slice(0, 50);
+          setHistory(next);
+          saveHistory(next);
+        },
+      )
+      .finally(() => setRunning(false));
   };
 
   const onRun = () => {
@@ -483,7 +512,7 @@ function ActionTester({ preset }: { preset?: { name: string; nonce: number } }) 
                     {CATEGORIES.map((c) => (
                       <SelectGroup key={c}>
                         <SelectLabel>{c}</SelectLabel>
-                        {ACTIONS.filter((a) => a.category === c).map((a) => (
+                        {actions.filter((a) => a.category === c).map((a) => (
                           <SelectItem key={a.name} value={a.name}>
                             <span className="font-mono">{a.name}</span>
                           </SelectItem>
@@ -683,7 +712,7 @@ function validate(segs: Seg[], target: { kind: "group" | "private"; id: string }
   for (const s of segs) {
     if ((s.k === "image" || s.k === "record" || s.k === "video" || s.k === "file") && !s.file) errs.push(`${SEG_META[s.k].label}段缺少文件`);
     if (s.k === "share" && (!s.url || !s.title)) errs.push("链接卡片需要 URL 和标题");
-    if (s.k === "at" && !s.qq) errs.push("@ 段未选择成员");
+    if (s.k === "at" && !/^\d+$/.test(s.qq)) errs.push("@ 段需要成员的 OneBot 号");
   }
   return [...new Set(errs)];
 }
@@ -693,23 +722,8 @@ function SegEditor({ seg, onChange, isGroup }: { seg: Seg; onChange: (s: Seg) =>
     case "text":
       return <Textarea value={seg.text} onChange={(e) => onChange({ ...seg, text: e.target.value })} rows={2} placeholder="文本内容" />;
     case "at":
-      return (
-        <Select value={seg.qq} onValueChange={(v) => onChange({ ...seg, qq: v })} disabled={!isGroup}>
-          <SelectTrigger aria-label="@ 成员">
-            <SelectValue placeholder={isGroup ? "选择成员…" : "私聊不能 @"} />
-          </SelectTrigger>
-          <SelectContent>
-            {GROUP_MEMBERS.map((m) => (
-              <SelectItem key={m.num} value={String(m.num)}>
-                {m.name} <span className="ml-1 font-mono text-xs text-muted-foreground">{m.num}</span>
-              </SelectItem>
-            ))}
-            <SelectItem value="all" disabled>
-              全体成员（需群主或管理员：canMentionAll=false）
-            </SelectItem>
-          </SelectContent>
-        </Select>
-      );
+      // 群成员没有面板接口：直接填成员的 OneBot 号
+      return <Input value={seg.qq} onChange={(e) => onChange({ ...seg, qq: e.target.value.trim() })} disabled={!isGroup} placeholder={isGroup ? "成员的 OneBot 号" : "私聊不能 @"} className="font-mono" inputMode="numeric" />;
     case "reply":
       return <Input value={seg.msgId} onChange={(e) => onChange({ ...seg, msgId: e.target.value })} placeholder="被引用的 message_id" className="font-mono" inputMode="numeric" />;
     case "image":
@@ -742,7 +756,7 @@ function SegEditor({ seg, onChange, isGroup }: { seg: Seg; onChange: (s: Seg) =>
 function segPreview(s: Seg) {
   switch (s.k) {
     case "text": return s.text || "（空文本）";
-    case "at": return `@${GROUP_MEMBERS.find((m) => String(m.num) === s.qq)?.name ?? "?"} `;
+    case "at": return `@${s.qq || "?"} `;
     case "reply": return `[引用 ${s.msgId || "?"}] `;
     case "share": return `[链接] ${s.title || s.url}`;
     case "image": return `[图片${s.quality === "original" ? "·原图" : ""}]`;
@@ -751,9 +765,10 @@ function segPreview(s: Seg) {
 }
 
 function MessageComposer() {
+  const { groups: GROUPS, friends: FRIENDS } = useTargets();
   const [kind, setKind] = React.useState<"group" | "private">("group");
-  const [target, setTarget] = React.useState(String(GROUPS[0]?.num ?? ""));
-  const [segs, setSegs] = React.useState<Seg[]>([{ id: segSeq++, k: "at", qq: "1588430166" }, { id: segSeq++, k: "text", text: " 明天集合时间改到 8:30" }]);
+  const [target, setTarget] = React.useState("");
+  const [segs, setSegs] = React.useState<Seg[]>([{ id: segSeq++, k: "text", text: "" }]);
   const [sending, setSending] = React.useState(false);
   const [result, setResult] = React.useState<InvokeResult | null>(null);
   const [showJson, setShowJson] = React.useState(false);
@@ -775,11 +790,17 @@ function MessageComposer() {
   const send = () => {
     setSending(true);
     setResult(null);
-    setTimeout(() => {
-      setResult(mockInvoke(kind === "group" ? "send_group_msg" : "send_private_msg", payload));
-      setSending(false);
-      toast.success(`已提交 ${groups.length} 条微信发送`);
-    }, 300);
+    api
+      .post<InvokeResult>("/api/debug/invoke", { action: kind === "group" ? "send_group_msg" : "send_private_msg", params: payload })
+      .then(
+        (r) => {
+          setResult(r);
+          if (r.response.status === "ok") toast.success(`已提交 ${groups.length} 条微信发送`);
+          else toast.error("发送失败", { description: `retcode ${String(r.response.retcode)}${"wording" in r.response && r.response.wording ? ` · ${String(r.response.wording)}` : ""}` });
+        },
+        (e) => toast.error("发送失败", { description: errorText(e) }),
+      )
+      .finally(() => setSending(false));
   };
 
   return (
@@ -907,15 +928,15 @@ const KIND_CLASS: Record<ActivityRow["kind"], string> = {
 
 const PAGE_SIZES = [20, 50, 100];
 
-/** 初始示例：约 60 条，覆盖多页。 */
-function initialActivity(): ActivityRow[] {
-  const texts = [" 周六几点集合？", " 帮我查下北山的路线", " 今天还下雨吗", " 装备清单发一下"];
-  const older = Array.from({ length: 12 }, (_, i) => mockInbound(texts[i % texts.length]).reverse()).flat();
-  return [...seedActivity(), ...older];
-}
+/** 按 id 去重并保持新的在前（重连时服务端在 ready 之后重放保留的记录）。 */
+const mergeRows = (add: ActivityRow[], rows: ActivityRow[]) => {
+  const seen = new Set<number>();
+  return [...add, ...rows].filter((r) => !seen.has(r.id) && (seen.add(r.id), true)).sort((x, y) => y.id - x.id);
+};
 
 function LiveActivity() {
-  const [rows, setRows] = React.useState<ActivityRow[]>(initialActivity);
+  const endpoints = useEndpoints();
+  const [rows, setRows] = React.useState<ActivityRow[]>([]);
   const [pending, setPending] = React.useState<ActivityRow[]>([]);
   const [paused, setPaused] = React.useState(false);
   const [kind, setKind] = React.useState("all");
@@ -925,26 +946,24 @@ function LiveActivity() {
   const [dropped, setDropped] = React.useState(0);
   const [size, setSize] = React.useState(PAGE_SIZES[0]);
   const [page, setPage] = React.useState(0);
+  const [status, setStatus] = React.useState<StreamStatus>("connecting");
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
   // 页面打开期间一直接收（SSE 不断）；新记录先进缓冲。
-  // MVP：每 6 秒模拟一次入站或一次调用。真实环境来自 GET /api/debug/stream。
   React.useEffect(() => {
-    const texts = [" 周六几点集合？", " 帮我查下北山的路线", " 今天还下雨吗"];
-    let n = 0;
-    const t = setInterval(() => {
-      n++;
-      const add = n % 2 ? mockInbound(texts[n % texts.length]) : [mockActionRow(["Hermes", "MaiBot", "AstrBot"][n % 3], "send_group_msg", { group_id: 1702219453, message: "收到" }, true, 120 + n, { status: "ok", retcode: 0 })];
-      setPending((p) => [...add.reverse(), ...p]);
-    }, 6000);
-    return () => clearInterval(t);
+    const add = (d: unknown) => setPending((p) => [d as ActivityRow, ...p]);
+    return openStream(
+      () => "/api/debug/stream",
+      { ready: () => undefined, upstream: add, event: add, action: add, dropped: (d) => setDropped((n) => n + (d as { count: number }).count) },
+      setStatus,
+    );
   }, []);
 
   const flush = React.useCallback(() => {
     setPending((p) => {
       if (p.length) {
         setRows((r) => {
-          const next = [...p, ...r];
+          const next = mergeRows(p, r);
           if (next.length > STREAM_CAP) setDropped((d) => d + next.length - STREAM_CAP);
           return next.slice(0, STREAM_CAP);
         });
@@ -962,7 +981,7 @@ function LiveActivity() {
   const filtered = rows.filter(
     (r) =>
       (kind === "all" || r.kind === kind) &&
-      (ep === "all" || r.endpoint === ep) &&
+      (ep === "all" || r.endpoint === ep || r.endpoint === endpoints.find((e) => e.id === ep)?.name) &&
       (!q || r.label.includes(q) || r.summary.includes(q) || r.cursor === q || JSON.stringify(r.payload).includes(q)),
   );
   const pages = Math.max(1, Math.ceil(filtered.length / size));
@@ -998,6 +1017,7 @@ function LiveActivity() {
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3">
         <LiveStatus paused={frozen} />
+        {status === "reconnecting" && <Reconnecting />}
         <Select value={kind} onValueChange={setKind}>
           <SelectTrigger className="w-32" aria-label="类型">
             <SelectValue />
@@ -1016,7 +1036,7 @@ function LiveActivity() {
           <SelectContent>
             <SelectItem value="all">全部端点</SelectItem>
             {endpoints.map((e) => (
-              <SelectItem key={e.id} value={e.name}>
+              <SelectItem key={e.id} value={e.id}>
                 {e.name}
               </SelectItem>
             ))}
@@ -1081,7 +1101,7 @@ function LiveActivity() {
               </div>
             );
           })}
-          {view.length === 0 && <div className="py-10 text-center text-sm text-muted-foreground">{rows.length ? "没有符合条件的记录。" : "等待活动…"}</div>}
+          {view.length === 0 && (status === "connecting" ? <Loading /> : <div className="py-10 text-center text-sm text-muted-foreground">{rows.length ? "没有符合条件的记录。" : "等待活动…"}</div>)}
         </div>
         <Pager total={filtered.length} page={cur} size={size} sizes={PAGE_SIZES} onPage={goPage} onSize={setSize} className="shrink-0" />
       </div>
@@ -1091,7 +1111,8 @@ function LiveActivity() {
 
 // —— API 浏览器 ——
 
-function ApiBrowser({ onTry }: { onTry: (name: string) => void }) {
+function ApiBrowser({ onTry, actions: ACTIONS }: { onTry: (name: string) => void; actions: ActionDoc[] }) {
+  const CATEGORIES = categoriesOf(ACTIONS);
   const [q, setQ] = React.useState("");
   const [cat, setCat] = React.useState("all");
   const [support, setSupport] = React.useState("all");

@@ -1,11 +1,13 @@
-// 微信账号连接状态（前端视角）。真实环境由 agent-wechat 的 account.connection / account.updated /
-// login.progress 事件驱动；MVP 用“示例数据 → 模拟场景”菜单触发。
+// 微信账号、内置 daemon、端点和指标的实时状态：GET /api/state/stream 的 ready 快照 + 增量事件。
+// 状态完全由后端事件决定，界面不提供手动切换。daemon 不可用或身份未读出时 session/account 为 null，
+// 表示“未知”，不是“已退出”。
 import * as React from "react";
+import { toast } from "sonner";
+import { api, errorText } from "@/lib/api";
+import { openStream, type StreamStatus } from "@/lib/sse";
+import type { Account, ClientState, Daemon, Endpoint, LoginAttempt, Metrics, Overview, Send, Session, SignOutReason } from "@/lib/types";
 
-export type LoginStep = "awaiting_scan" | "awaiting_approval" | "expired";
-
-/** 退出原因。auth_required 对应上游 account 事件里的 auth_required（带 source 与 serviceCode）。 */
-export type SignOutReason = "auth_required" | "panel_logout" | "external_logout";
+export type { LoginStep, Session, SignOutReason, Daemon } from "@/lib/types";
 
 export const REASON: Record<SignOutReason, { title: string; summary: string; causes?: string[] }> = {
   auth_required: {
@@ -17,76 +19,172 @@ export const REASON: Record<SignOutReason, { title: string; summary: string; cau
   external_logout: { title: "在其他地方执行了退出", summary: "通过 agent-wechat 命令行（wx auth logout）或其他客户端退出了登录。" },
 };
 
-export type Session =
-  | { kind: "online"; firstLoginDone?: boolean }
-  | { kind: "first_run"; step: LoginStep }
-  | { kind: "signed_out"; reason: SignOutReason; at: string; source?: string; serviceCode?: number; by?: string; step: LoginStep }
-  | { kind: "disconnected"; at: string }
-  | { kind: "reconnecting"; since: string; attempt: number; nextRetrySec: number };
-
-let state: Session = { kind: "online" };
+interface Live {
+  overview: Overview | null;
+  stream: StreamStatus;
+  /** 正在发起扫码登录 */
+  loginStarting: boolean;
+}
+let live: Live = { overview: null, stream: "connecting", loginStarting: false };
 const subs = new Set<() => void>();
-export const getSession = () => state;
-export function setSession(next: Session) {
-  state = next;
+function set(next: Partial<Live>) {
+  live = { ...live, ...next };
   subs.forEach((f) => f());
 }
-export function useSession() {
+function patchOverview(fn: (o: Overview) => Overview) {
+  if (live.overview) set({ overview: fn(live.overview) });
+}
+const patchClient = (fn: (c: ClientState) => ClientState) => patchOverview((o) => ({ ...o, client: fn(o.client) }));
+
+export function useLive() {
   return React.useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
-    () => state,
+    () => live,
   );
 }
+export const useOverview = () => useLive().overview;
+export const useSession = (): Session | null => useLive().overview?.client.session ?? null;
+/** 快照到达前按“启动中”处理。 */
+export const useDaemon = (): Daemon => useLive().overview?.client.daemon ?? { kind: "starting" };
+export const useAccount = (): Account | null => useLive().overview?.client.account ?? null;
+export const useLogin = (): LoginAttempt | null => useLive().overview?.client.login ?? null;
+export const useEndpoints = (): Endpoint[] => useLive().overview?.endpoints ?? [];
 
+/** 后端返回的 ClientState（connect/disconnect/login/cancel…）立即并入。 */
+export const applyClient = (c: ClientState) => {
+  if (c.session?.kind === "online") autoTried = false;
+  patchClient(() => c);
+};
+export const applyLogin = (l: LoginAttempt | null) => patchClient((c) => ({ ...c, login: l }));
+export const applyEndpoint = (e: Endpoint) =>
+  patchOverview((o) => ({ ...o, endpoints: o.endpoints.some((x) => x.id === e.id) ? o.endpoints.map((x) => (x.id === e.id ? e : x)) : [...o.endpoints, e] }));
 /**
- * 内置 daemon（agent-wechat 进程）状态，与账号会话是两层：daemon 不可用时账号状态未知。
- * 真实环境由 solwind 的进程监管 + GET /health 驱动。
+ * 端点增删改接口返回的 DTO 不带运行时快照（state/clients/outbox/stats 是默认值），
+ * 只并入配置字段；运行时字段以状态流为准。
  */
-export type Daemon =
-  | { kind: "ready" }
-  | { kind: "starting" }
-  | { kind: "restarting"; at: string; exitCode: number; attempt: number; maxAttempts: number; nextRetrySec: number }
-  | { kind: "stopped"; at: string; exitCode: number; attempts: number };
+export const applyEndpointConfig = (e: Endpoint) =>
+  patchOverview((o) => {
+    const cur = o.endpoints.find((x) => x.id === e.id);
+    if (!cur) return { ...o, endpoints: [...o.endpoints, e] };
+    const merged: Endpoint = { ...e, state: e.enabled === cur.enabled ? cur.state : e.state, clients: cur.clients, outbox: { ...e.outbox, pending: cur.outbox.pending, bytes: cur.outbox.bytes }, stats: cur.stats, backend: cur.backend };
+    return { ...o, endpoints: o.endpoints.map((x) => (x.id === e.id ? merged : x)) };
+  });
+export const removeEndpoint = (id: string) => patchOverview((o) => ({ ...o, endpoints: o.endpoints.filter((x) => x.id !== id) }));
 
-let daemon: Daemon = { kind: "ready" };
-const dsubs = new Set<() => void>();
-export const getDaemon = () => daemon;
-export function setDaemon(next: Daemon) {
-  daemon = next;
-  dsubs.forEach((f) => f());
-}
-export function useDaemon() {
-  return React.useSyncExternalStore(
-    (f) => (dsubs.add(f), () => dsubs.delete(f)),
-    () => daemon,
+let starting: Promise<void> | null = null;
+let autoTried = false;
+let stop: (() => void) | null = null;
+export function startLive() {
+  if (stop) return;
+  stop = openStream(
+    () => "/api/state/stream",
+    {
+      ready: (d) => {
+        if ((d as Overview).client.session?.kind === "online") autoTried = false;
+        set({ overview: d as Overview });
+      },
+      session: (d) => {
+        if ((d as Session | null)?.kind === "online") autoTried = false;
+        patchClient((c) => ({ ...c, session: d as Session | null }));
+      },
+      daemon: (d) => patchClient((c) => ({ ...c, daemon: d as Daemon })),
+      account: (d) => patchClient((c) => ({ ...c, account: d as Account | null })),
+      login: (d) => patchClient((c) => ({ ...c, login: d as LoginAttempt | null })),
+      endpoint: (d) => applyEndpoint(d as Endpoint),
+      metrics: (d) => patchOverview((o) => ({ ...o, metrics: d as Metrics })),
+      send: (d) => {
+        const s = d as Send;
+        patchOverview((o) => {
+          const rest = o.needsReview.filter((x) => x.id !== s.id);
+          return { ...o, needsReview: s.state === "needs_review" ? [s, ...rest] : rest };
+        });
+      },
+    },
+    (stream) => set({ stream }),
   );
 }
+export function stopLive() {
+  stop?.();
+  stop = null;
+  set({ overview: null, stream: "connecting", loginStarting: false });
+}
+
+/** daemon 可用且身份已读出才算“状态已知”。 */
 export const daemonUp = (d: Daemon) => d.kind === "ready";
+export const isLoggingIn = (s: Session | null) => s?.kind === "first_run" || s?.kind === "signed_out";
 
-const now = () => new Date().toISOString();
+// —— 扫码登录 ——
 
-/** 演示场景 */
-export const SCENARIOS: { id: string; label: string; group: "账号" | "登录过程" | "内置 daemon"; run: () => void }[] = [
-  { id: "online", label: "在线（正常）", group: "账号", run: () => (setDaemon({ kind: "ready" }), setSession({ kind: "online" })) },
-  { id: "first", label: "首次安装，从未登录", group: "账号", run: () => setSession({ kind: "first_run", step: "awaiting_scan" }) },
-  { id: "kicked", label: "被微信要求重新登录", group: "账号", run: () => setSession({ kind: "signed_out", reason: "auth_required", at: now(), source: "heartbeat", serviceCode: -13, step: "awaiting_scan" }) },
-  { id: "external", label: "在命令行里被退出", group: "账号", run: () => setSession({ kind: "signed_out", reason: "external_logout", at: now(), step: "awaiting_scan" }) },
-  { id: "disconnected", label: "手动断开连接", group: "账号", run: () => setSession({ kind: "disconnected", at: now() }) },
-  { id: "reconnecting", label: "网络中断，自动重连中", group: "账号", run: () => setSession({ kind: "reconnecting", since: now(), attempt: 3, nextRetrySec: 8 }) },
-  { id: "scanned", label: "手机已扫码", group: "登录过程", run: () => advance("awaiting_approval") },
-  { id: "approved", label: "手机已确认登录", group: "登录过程", run: () => finishLogin() },
-  { id: "expired", label: "二维码过期", group: "登录过程", run: () => advance("expired") },
-  { id: "d-ready", label: "运行中（正常）", group: "内置 daemon", run: () => setDaemon({ kind: "ready" }) },
-  { id: "d-restart", label: "进程退出，自动重启中", group: "内置 daemon", run: () => setDaemon({ kind: "restarting", at: now(), exitCode: 137, attempt: 2, maxAttempts: 5, nextRetrySec: 6 }) },
-  { id: "d-stopped", label: "多次重启失败，已停止", group: "内置 daemon", run: () => setDaemon({ kind: "stopped", at: now(), exitCode: 1, attempts: 5 }) },
-];
 
-export function advance(step: LoginStep) {
-  const s = getSession();
-  if (s.kind === "first_run" || s.kind === "signed_out") setSession({ ...s, step });
+/** 需要显示二维码而还没有登录尝试时，自动发起一次（首次安装直接出二维码）。失败不自动重试。 */
+export function ensureLogin(auto = true) {
+  if (starting || live.overview?.client.login) return;
+  if (auto && autoTried) return;
+  autoTried = true;
+  set({ loginStarting: true });
+  starting = api
+    .post<LoginAttempt>("/api/client/login", {})
+    .then(applyLogin, (e) => {
+      toast.error("获取二维码失败", { description: errorText(e) });
+    })
+    .finally(() => {
+      starting = null;
+      set({ loginStarting: false });
+    });
 }
-export function finishLogin() {
-  const s = getSession();
-  setSession({ kind: "online", firstLoginDone: s.kind === "first_run" });
+
+// —— 客户端操作（POST /api/client/*，返回 ClientState） ——
+
+const FAIL: Record<string, string> = {
+  connect: "重新连接失败",
+  disconnect: "断开失败",
+  logout: "退出登录失败",
+  restart: "重启微信客户端失败",
+  "skip-to-latest": "跳到最新失败",
+};
+export async function clientAction(path: "connect" | "disconnect" | "logout" | "restart" | "skip-to-latest", ok?: string, okDetail?: string) {
+  try {
+    applyClient(await api.post<ClientState>(`/api/client/${path}`));
+    if (ok) toast.success(ok, okDetail ? { description: okDetail } : undefined);
+    return true;
+  } catch (e) {
+    toast.error(FAIL[path], { description: errorText(e) });
+    return false;
+  }
 }
-export const isLoggingIn = (s: Session) => s.kind === "first_run" || s.kind === "signed_out";
+export async function refreshLogin(attemptId: string) {
+  try {
+    applyLogin(await api.post<LoginAttempt>("/api/client/login/refresh", { attemptId }));
+  } catch (e) {
+    toast.error("刷新二维码失败", { description: errorText(e) });
+  }
+}
+export async function cancelLogin(attemptId: string) {
+  try {
+    applyClient(await api.post<ClientState>("/api/client/login/cancel", { attemptId }));
+  } catch (e) {
+    toast.error("取消登录失败", { description: errorText(e) });
+  }
+}
+/** 二维码图片加载失败（已被新一代替换）时重新读取客户端状态。 */
+export async function reloadClient() {
+  try {
+    applyClient(await api.get<ClientState>("/api/client"));
+  } catch {
+    /* 下一次状态事件会带来最新状态 */
+  }
+}
+
+/** 按钮里的进行中：记住正在执行的那个按钮。 */
+export function useBusy() {
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
+    try {
+      await fn();
+    } finally {
+      setBusy(null);
+    }
+  };
+  return { busy, run };
+}

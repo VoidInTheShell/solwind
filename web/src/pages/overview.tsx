@@ -1,10 +1,10 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, CircleAlert, Database, HardDrive, Hash } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Dot, Mono, PageHeader, StateBadge, fmtNum, fmtTime } from "@/components/common";
-import { account, endpoints, ENDPOINT_KIND_LABEL, metrics, sends, upstreamStorage } from "@/lib/mock";
+import { Dot, Loading, Mono, PageHeader, Reconnecting, StateBadge, fmtNum, fmtTime } from "@/components/common";
+import { ENDPOINT_KIND_LABEL } from "@/lib/labels";
 import { WechatAccountCard } from "@/components/wechat-login";
-import { useDaemon, useSession } from "@/lib/session";
+import { useLive } from "@/lib/session";
 import { STATE_LEVEL, type Level } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
 
@@ -33,15 +33,27 @@ function Stat({ label, value, hint, tone }: { label: string; value: string; hint
 }
 
 export function OverviewPage() {
-  const session = useSession();
-  const daemon = useDaemon();
+  const { overview, stream } = useLive();
+  if (!overview)
+    return (
+      <div className="flex flex-col gap-5">
+        <PageHeader title="总览" description="从微信到各个机器人后端的整条链路。" />
+        <Card>
+          <Loading />
+        </Card>
+      </div>
+    );
+  const { client, endpoints, metrics, needsReview } = overview;
+  const { account, session, daemon } = client;
   const up = daemon.kind === "ready";
-  const u = upstreamStorage.unresolved;
+  // 上游控制库路由在 3.2.1 未发布：没有 storage 时隐藏相关内容
+  const storage = client.storage;
+  const u = storage?.unresolved ?? {};
+  const n = (k: string) => u[k] ?? 0;
   const enabled = endpoints.filter((e) => e.enabled);
-  const review = sends.filter((s) => s.state === "needs_review");
-  const lag = Number(account.cursor.newest) - Number(account.cursor.acked);
+  const lag = metrics.lagEvents;
   const attention = [
-    ...review.map((s) => ({
+    ...needsReview.map((s) => ({
       level: "review" as Level,
       text: `${s.thread} 的一次发送结果未知`,
       detail: s.detail ?? "",
@@ -57,38 +69,47 @@ export function OverviewPage() {
         href: "#/endpoints",
         action: "查看端点",
       })),
-    ...(u.syncBatchesBlocked > 0
-      ? [{ level: "error" as Level, text: `agent-wechat 有 ${u.syncBatchesBlocked} 个同步批次被阻塞`, detail: "之后的消息会延迟到达，见微信客户端 · 上游积压", href: "#/client", action: "查看详情" }]
+    ...(account?.pipeline === "cursor_expired"
+      ? [{ level: "error" as Level, text: "上游事件游标已过期，入站已停止", detail: "缺口之后的消息需要手动跳到最新才能继续接收", href: "#/client", action: "查看详情" }]
       : []),
-    ...(u.mediaJobsNeedReview + u.groupMutationsNeedReview + u.contactMutationsNeedReview + u.recallsNeedReview > 0
+    ...(n("syncBatchesBlocked") > 0
+      ? [{ level: "error" as Level, text: `agent-wechat 有 ${n("syncBatchesBlocked")} 个同步批次被阻塞`, detail: "之后的消息会延迟到达，见微信客户端 · 上游积压", href: "#/client", action: "查看详情" }]
+      : []),
+    ...(n("mediaJobsNeedReview") + n("groupMutationsNeedReview") + n("contactMutationsNeedReview") + n("recallsNeedReview") > 0
       ? [{ level: "review" as Level, text: "agent-wechat 有操作结果未知", detail: "媒体、群、联系人或撤回操作待核对", href: "#/client", action: "查看详情" }]
       : []),
   ];
-  const accountNode: [string, Level] = !up
-    ? ["状态未知", "neutral"]
-    : ({
-        online: [`${account.nickname} · 在线`, "ok"],
-        first_run: ["未登录", "waiting"],
-        signed_out: ["已退出登录", "error"],
-        disconnected: ["已断开", "neutral"],
-        reconnecting: ["重连中", "progress"],
-      } as Record<string, [string, Level]>)[session.kind];
+  // daemon 不可用或身份未读出：账号状态未知，不是“已退出”
+  const accountNode: [string, Level] =
+    !up || !session
+      ? ["状态未知", "neutral"]
+      : ({
+          online: [`${account?.nickname ?? "微信账号"} · 在线`, "ok"],
+          first_run: ["未登录", "waiting"],
+          signed_out: ["已退出登录", "error"],
+          disconnected: ["已断开", "neutral"],
+          reconnecting: ["重连中", "progress"],
+        } as Record<string, [string, Level]>)[session.kind];
   const daemonNode: [string, Level] = up
-    ? [`${account.daemon.version} · 运行中`, "ok"]
+    ? [`${account?.daemon.version ?? "agent-wechat"} · 运行中`, "ok"]
     : daemon.kind === "stopped"
       ? ["已停止", "error"]
-      : ["重启中", "progress"];
+      : daemon.kind === "starting"
+        ? ["启动中", "progress"]
+        : ["重启中", "progress"];
+  const paused = !up || !account || account.pipeline === "paused";
+  const acked = account?.cursor.acked;
 
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader title="总览" description="从微信到各个机器人后端的整条链路。" />
+      <PageHeader title="总览" description="从微信到各个机器人后端的整条链路。" actions={stream === "reconnecting" ? <Reconnecting /> : undefined} />
 
       <section aria-label="链路状态" className="flex flex-col items-stretch gap-2 md:flex-row md:items-center">
         <ChainNode title="微信账号" sub={accountNode[0]} level={accountNode[1]} href="#/client" />
         <ArrowRight className="hidden size-4 shrink-0 text-muted-foreground md:block" />
         <ChainNode title="微信客户端" sub={daemonNode[0]} level={daemonNode[1]} href="#/client" />
         <ArrowRight className="hidden size-4 shrink-0 text-muted-foreground md:block" />
-        <ChainNode title="入站管线" sub={up ? `游标 #${account.cursor.acked} · 落后 ${lag} 条` : `已暂停 · 游标 #${account.cursor.acked}`} level={!up ? "neutral" : lag > 100 ? "warn" : "ok"} href="#/client" />
+        <ChainNode title="入站管线" sub={paused ? `已暂停 · 游标 #${acked ?? "—"}` : `游标 #${acked} · 落后 ${fmtNum(lag)} 条`} level={paused ? "neutral" : (STATE_LEVEL.pipeline[account.pipeline] ?? "neutral") !== "ok" ? (STATE_LEVEL.pipeline[account.pipeline] ?? "neutral") : lag > 100 ? "warn" : "ok"} href="#/client" />
         <ArrowRight className="hidden size-4 shrink-0 text-muted-foreground md:block" />
         <ChainNode
           title="OneBot 端点"
@@ -166,6 +187,13 @@ export function OverviewPage() {
                 </tr>
               </thead>
               <tbody className="divide-y">
+                {endpoints.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                      还没有端点。
+                    </td>
+                  </tr>
+                )}
                 {endpoints.map((e) => (
                   <tr key={e.id} className={cn(!e.enabled && "text-muted-foreground")}>
                     <td className="px-4 py-2.5">
@@ -199,11 +227,13 @@ export function OverviewPage() {
               <div className="flex-1 text-sm">网关数据库</div>
               <Mono>{metrics.storage.dbMB} MB</Mono>
             </div>
-            <a href="#/client" className="-my-1 flex items-center gap-3 rounded-md py-1 hover:bg-accent/50">
-              <Database className="size-4 text-muted-foreground" />
-              <div className="flex-1 text-sm">agent-wechat 控制库</div>
-              <Mono>{(upstreamStorage.fileBytes / (1 << 20)).toFixed(1)} MB</Mono>
-            </a>
+            {storage && (
+              <a href="#/client" className="-my-1 flex items-center gap-3 rounded-md py-1 hover:bg-accent/50">
+                <Database className="size-4 text-muted-foreground" />
+                <div className="flex-1 text-sm">agent-wechat 控制库</div>
+                <Mono>{(storage.fileBytes / (1 << 20)).toFixed(1)} MB</Mono>
+              </a>
+            )}
             <div>
               <div className="flex items-center gap-3">
                 <HardDrive className="size-4 text-muted-foreground" />
@@ -215,7 +245,7 @@ export function OverviewPage() {
               <div className="mt-2 ml-7 h-1.5 overflow-hidden rounded-full bg-muted">
                 <div
                   className="h-full rounded-full bg-primary"
-                  style={{ width: `${(metrics.storage.mediaCacheMB / metrics.storage.mediaCacheLimitMB) * 100}%` }}
+                  style={{ width: `${metrics.storage.mediaCacheLimitMB ? Math.min(100, (metrics.storage.mediaCacheMB / metrics.storage.mediaCacheLimitMB) * 100) : 0}%` }}
                 />
               </div>
             </div>
@@ -238,7 +268,7 @@ export function OverviewPage() {
             </div>
             <p className="flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground">
               <CircleAlert className="mt-px size-3.5 shrink-0" />
-              上游事件日志只保留约 10,000 条。最早可续读游标 #{account.cursor.retainedFrom}。
+              上游事件日志只保留约 10,000 条。最早可续读游标 #{account?.cursor.retainedFrom ?? "—"}。
             </p>
           </CardContent>
         </Card>

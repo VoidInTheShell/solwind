@@ -1,40 +1,41 @@
 import * as React from "react";
-import { Activity, Check, CircleCheck, Cpu, Database, Loader2, LogOut, PlugZap, RotateCw, ScrollText, TriangleAlert, Unplug } from "lucide-react";
-import { toast } from "sonner";
+import { Activity, Check, CircleCheck, CircleHelp, Cpu, Database, FastForward, Loader2, LogOut, PlugZap, RotateCw, ScrollText, TriangleAlert, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { CopyText, KV, LevelBadge, Mono, PageHeader, StateBadge, fmtNum, fmtTime } from "@/components/common";
-import { account, upstreamStorage, UNRESOLVED_META } from "@/lib/mock";
+import { CopyText, KV, LevelBadge, Loading, Mono, PageHeader, Reconnecting, StateBadge, fmtBytes, fmtNum, fmtTime } from "@/components/common";
+import { UNRESOLVED_META } from "@/lib/labels";
+import { useAuth } from "@/lib/api";
 import { Avatar } from "@/components/badges";
-import { REASON, advance, setDaemon, setSession, useDaemon, useSession, type LoginStep, type Session } from "@/lib/session";
-import { LoginQR, useCountdown } from "@/components/wechat-login";
+import { REASON, cancelLogin, clientAction, useBusy, useLive, type LoginStep, type Session } from "@/lib/session";
+import type { Account, Daemon, UpstreamStorage } from "@/lib/types";
+import { LoginQR, useCountdown, useLoginStep } from "@/components/wechat-login";
 import { cn } from "@/lib/utils";
 
 /** 扫码登录卡：首次登录和重新登录共用。 */
-function LoginCard({ step, relogin }: { step: LoginStep; relogin: boolean }) {
-  const [round, setRound] = React.useState(0);
-  const left = useCountdown(300, `${step}-${round}`);
+function LoginCard({ step: sessionStep, relogin, alias }: { step: LoginStep; relogin: boolean; alias?: string }) {
+  const { login, step } = useLoginStep(sessionStep);
+  const left = useCountdown(login?.expiresAt);
   return (
     <Card className="overflow-hidden">
       <CardContent className="grid gap-6 p-0 sm:grid-cols-[auto_minmax(0,1fr)]">
         <div className="flex flex-col items-center gap-3 border-b bg-muted/30 px-8 py-6 sm:border-r sm:border-b-0">
-          <LoginQR step={step} onRefresh={() => (advance("awaiting_scan"), setRound((r) => r + 1))} />
+          <LoginQR step={step} login={login} />
           <div className="text-xs text-muted-foreground">
             {step === "awaiting_scan" ? (
               <>
-                有效期剩余 <Mono className="text-foreground">{left}</Mono> · 自动刷新 0/3 次
+                有效期剩余 <Mono className="text-foreground">{left}</Mono>
               </>
             ) : step === "awaiting_approval" ? (
               "确认前不会更换二维码"
             ) : (
-              "自动刷新次数已用完"
+              "点二维码上的“刷新”重新获取"
             )}
           </div>
         </div>
         <div className="flex flex-col gap-4 px-6 pb-6 sm:py-6 sm:pl-0">
           <div className="flex flex-wrap items-center gap-2">
             <StateBadge domain="operation" state={step === "expired" ? "failed" : step} />
-            <span className="text-xs text-muted-foreground">登录设备名：solwind</span>
+
           </div>
           <h2 className="text-lg font-semibold">
             {step === "awaiting_scan" && (relogin ? "扫码重新登录" : "用微信扫码登录")}
@@ -58,11 +59,11 @@ function LoginCard({ step, relogin }: { step: LoginStep; relogin: boolean }) {
           {relogin && (
             <p className="flex items-start gap-2 rounded-md bg-warn/10 px-3 py-2 text-xs text-foreground/80">
               <TriangleAlert className="mt-px size-3.5 shrink-0 text-warn" />
-              请用原来的微信号 <Mono>{account.alias}</Mono> 扫码。换成别的微信号会被视为换绑，后端看到的 self_id 和所有数字号都会变化。
+              请用原来的微信号{alias ? <> <Mono>{alias}</Mono> </> : ""}扫码。换成别的微信号会被视为换绑，后端看到的 self_id 和所有数字号都会变化。
             </p>
           )}
           <div className="mt-auto flex flex-wrap gap-2">
-            <Button variant="ghost" size="sm" className="text-muted-foreground">
+            <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={!login} onClick={() => login && void cancelLogin(login.id)}>
               取消登录
             </Button>
             <a href="#/system?cat=wechat&sec=login" className="inline-flex items-center px-2 text-xs text-primary hover:underline">
@@ -76,7 +77,7 @@ function LoginCard({ step, relogin }: { step: LoginStep; relogin: boolean }) {
 }
 
 function ReasonCard({ s }: { s: Extract<Session, { kind: "signed_out" }> }) {
-  const r = REASON[s.reason];
+  const r = REASON[s.reason] ?? { title: s.reason, summary: "" };
   return (
     <div className="rounded-xl border border-error/30 bg-error/5 p-4">
       <div className="flex items-start gap-3">
@@ -133,9 +134,9 @@ function ReasonCard({ s }: { s: Extract<Session, { kind: "signed_out" }> }) {
   );
 }
 
-function Onboarding({ step }: { step: LoginStep }) {
+function Onboarding({ step, version }: { step: LoginStep; version?: string }) {
   const steps = [
-    { label: "启动微信客户端", sub: `agent-wechat ${account.daemon.version.replace(/^wx /, "")} · 已就绪`, state: "done" },
+    { label: "启动微信客户端", sub: `agent-wechat${version ? ` ${version.replace(/^wx /, "")}` : ""} · 已就绪`, state: "done" },
     { label: "扫码登录微信", sub: step === "awaiting_approval" ? "等待手机确认" : "进行中", state: "current" },
     { label: "添加 OneBot 端点", sub: "把消息接到 Hermes、MaiBot 等后端", state: "todo" },
   ];
@@ -172,8 +173,9 @@ function Onboarding({ step }: { step: LoginStep }) {
   );
 }
 
-function ProfileCard({ firstLoginDone }: { firstLoginDone?: boolean }) {
+function ProfileCard({ firstLoginDone, account }: { firstLoginDone?: boolean; account: Account | null }) {
   const [confirm, setConfirm] = React.useState(false);
+  const { busy, run } = useBusy();
   return (
     <>
       {firstLoginDone && (
@@ -190,28 +192,24 @@ function ProfileCard({ firstLoginDone }: { firstLoginDone?: boolean }) {
       )}
       <Card>
         <CardContent className="flex flex-col gap-4 pt-4 sm:flex-row sm:items-center">
-          <Avatar name={account.nickname} size="lg" self />
+          <Avatar name={account?.nickname || "微信"} size="lg" self />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold">{account.nickname}</h2>
+              <h2 className="text-base font-semibold">{account?.nickname || "—"}</h2>
               <StateBadge domain="endpoint" state="connected" />
             </div>
             <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>
-                微信号 <Mono className="text-foreground">{account.alias}</Mono>
+                微信号 <Mono className="text-foreground">{account?.alias || "—"}</Mono>
               </span>
-              <span>
-                wxid <CopyText value={account.wxid} />
-              </span>
-              <span>
-                OneBot self_id <CopyText value={String(account.selfId)} />
-              </span>
-              <span>在线自 {fmtTime(account.since, true)}</span>
+              <span>wxid {account ? <CopyText value={account.wxid} /> : "—"}</span>
+              <span>OneBot self_id {account ? <CopyText value={String(account.selfId)} /> : "—"}</span>
+              <span>在线自 {fmtTime(account?.since, true)}</span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => (setSession({ kind: "disconnected", at: new Date().toISOString() }), toast("已断开连接，登录信息保留"))}>
-              <Unplug />
+            <Button variant="outline" size="sm" disabled={!!busy} onClick={() => run("disconnect", () => clientAction("disconnect", "已断开连接，登录信息保留"))}>
+              {busy === "disconnect" ? <Loader2 className="animate-spin" /> : <Unplug />}
               断开连接
             </Button>
             {!confirm ? (
@@ -222,8 +220,9 @@ function ProfileCard({ firstLoginDone }: { firstLoginDone?: boolean }) {
             ) : (
               <div className="flex items-center gap-2 rounded-md border border-error/40 bg-error/5 px-2 py-1">
                 <span className="text-xs">退出后需要重新扫码，确定？</span>
-                <Button size="sm" variant="destructive" onClick={() => setSession({ kind: "signed_out", reason: "panel_logout", at: new Date().toISOString(), step: "awaiting_scan" })}>
-                  退出
+                <Button size="sm" variant="destructive" disabled={!!busy} onClick={() => run("logout", async () => (await clientAction("logout", "已退出登录")) && setConfirm(false))}>
+                  {busy === "logout" && <Loader2 className="animate-spin" />}
+                  确认执行
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
                   取消
@@ -239,6 +238,7 @@ function ProfileCard({ firstLoginDone }: { firstLoginDone?: boolean }) {
 
 function StatusCard({ s }: { s: Extract<Session, { kind: "disconnected" | "reconnecting" }> }) {
   const recon = s.kind === "reconnecting";
+  const { busy, run } = useBusy();
   return (
     <Card>
       <CardContent className="flex flex-col gap-4 pt-4 sm:flex-row sm:items-center">
@@ -259,9 +259,10 @@ function StatusCard({ s }: { s: Extract<Session, { kind: "disconnected" | "recon
         <Button
           variant={recon ? "outline" : "default"}
           size="sm"
-          onClick={() => (recon ? setSession({ kind: "disconnected", at: new Date().toISOString() }) : (setSession({ kind: "online" }), toast.success("已重新连接")))}
+          disabled={!!busy}
+          onClick={() => run("x", () => (recon ? clientAction("disconnect", "已停止重连") : clientAction("connect", "已重新连接")))}
         >
-          {recon ? <Unplug /> : <PlugZap />}
+          {busy ? <Loader2 className="animate-spin" /> : recon ? <Unplug /> : <PlugZap />}
           {recon ? "停止重连" : "重新连接"}
         </Button>
       </CardContent>
@@ -269,9 +270,9 @@ function StatusCard({ s }: { s: Extract<Session, { kind: "disconnected" | "recon
   );
 }
 
-const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
-const since = (iso: string) => {
-  const s = Math.max(0, Math.round((Date.parse("2026-11-24T14:32:10+08:00") - Date.parse(iso)) / 1000));
+const since = (iso: string | undefined) => {
+  if (!iso) return "—";
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   if (s < 60) return `${s} 秒前`;
   if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
   const h = Math.floor(s / 3600);
@@ -279,10 +280,11 @@ const since = (iso: string) => {
 };
 
 /** 内置 daemon：agent-wechat 进程本身。替代原先的静态 agent-wechat 卡片。 */
-function DaemonCard() {
-  const d = useDaemon();
-  const dm = account.daemon;
-  const managed = dm.mode === "managed";
+function DaemonCard({ d, account, managedHint }: { d: Daemon; account: Account | null; managedHint: boolean }) {
+  const dm = account?.daemon;
+  // 账号未读出时按面板会话报告的运行方式显示
+  const managed = dm ? dm.mode === "managed" : managedHint;
+  const { busy, run } = useBusy();
   const state =
     d.kind === "ready" ? (
       <LevelBadge level="ok">运行中</LevelBadge>
@@ -319,20 +321,22 @@ function DaemonCard() {
         <KV
           items={[
             ["运行方式", managed ? "托管（随 solwind 启停）" : "连接已有 daemon"],
-            ["版本", <Mono>{dm.version}</Mono>],
-            ...(managed && d.kind === "ready"
+            ["版本", <Mono>{dm?.version || "—"}</Mono>],
+            // 托管进程字段只在进程已启动时存在；外部 daemon 不显示
+            ...(managed && d.kind === "ready" && dm?.pid !== undefined
               ? ([
                   ["进程", <Mono>PID {dm.pid}</Mono>],
                   ["运行时长", <span>{since(dm.startedAt)}</span>],
                 ] as [React.ReactNode, React.ReactNode][])
               : []),
-            ...(managed ? ([["自动重启 · 24h", <Mono className={dm.restarts24h ? "text-warn" : ""}>{dm.restarts24h} 次</Mono>]] as [React.ReactNode, React.ReactNode][]) : []),
-            ["监听地址", <Mono>{dm.url}</Mono>],
-            ...(managed ? ([["数据目录", <CopyText value={dm.dataDir} />]] as [React.ReactNode, React.ReactNode][]) : []),
+            ...(managed && dm?.restarts24h !== undefined ? ([["自动重启 · 24h", <Mono className={dm.restarts24h ? "text-warn" : ""}>{dm.restarts24h} 次</Mono>]] as [React.ReactNode, React.ReactNode][]) : []),
+            ["监听地址", <Mono>{dm?.url || "—"}</Mono>],
+            ...(managed && dm?.dataDir ? ([["数据目录", <CopyText value={dm.dataDir} />]] as [React.ReactNode, React.ReactNode][]) : []),
             [
               "令牌权限",
               <span className="flex flex-wrap gap-1">
-                {account.scopes.map((s) => (
+                {(account?.scopes ?? []).length === 0 && <span className="text-muted-foreground">—</span>}
+                {(account?.scopes ?? []).map((s) => (
                   <span key={s} className="rounded border px-1.5 font-mono text-[11px]">
                     {s}
                   </span>
@@ -347,9 +351,10 @@ function DaemonCard() {
               variant={d.kind === "stopped" ? "default" : "outline"}
               size="sm"
               className="w-28"
-              onClick={() => (setDaemon({ kind: "ready" }), toast.success(d.kind === "stopped" ? "已启动微信客户端" : "已重启微信客户端", { description: "登录状态保留，事件流从游标续读。" }))}
+              disabled={!!busy}
+              onClick={() => run("restart", () => clientAction("restart", d.kind === "stopped" ? "已请求启动微信客户端" : "已请求重启微信客户端", "登录状态保留，事件流从游标续读。"))}
             >
-              <RotateCw />
+              {busy ? <Loader2 className="animate-spin" /> : <RotateCw />}
               {d.kind === "stopped" ? "启动" : "重启"}
             </Button>
             <Button variant="outline" size="sm" className="w-28" asChild>
@@ -366,18 +371,22 @@ function DaemonCard() {
 }
 
 /** 事件流：SSE 连接本身 + 游标。 */
-function StreamCard() {
-  const d = useDaemon();
-  const st = account.stream;
-  const lag = Number(account.cursor.newest) - Number(account.cursor.acked);
-  const up = d.kind === "ready";
+function StreamCard({ d, account }: { d: Daemon; account: Account | null }) {
+  const [confirm, setConfirm] = React.useState(false);
+  const { busy, run } = useBusy();
+  const st = account?.stream;
+  const cur = account?.cursor;
+  const lagN = cur ? Number(cur.newest) - Number(cur.acked) : NaN;
+  const lag = Number.isFinite(lagN) ? lagN : null;
+  const up = d.kind === "ready" && !!account;
+  const pipeline = account?.pipeline;
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Activity className="size-4 text-muted-foreground" />
           事件流
-          {up ? <StateBadge domain="pipeline" state={account.pipeline} /> : <LevelBadge level="neutral">已暂停</LevelBadge>}
+          {up && pipeline && pipeline !== "paused" ? <StateBadge domain="pipeline" state={pipeline} /> : <LevelBadge level="neutral">已暂停</LevelBadge>}
         </CardTitle>
       </CardHeader>
       <CardContent>
@@ -385,7 +394,7 @@ function StreamCard() {
           items={[
             [
               "连接",
-              up ? (
+              up && st ? (
                 st.state === "connected" ? (
                   <span>
                     SSE 已连接 <span className="text-xs text-muted-foreground">· 自 {fmtTime(st.connectedAt, true)}</span>
@@ -394,19 +403,35 @@ function StreamCard() {
                   <span className="text-progress">重连中</span>
                 )
               ) : (
-                <span className="text-muted-foreground">daemon 不可用，等待恢复</span>
+                <span className="text-muted-foreground">{d.kind === "ready" ? "账号状态未知，等待读取" : "daemon 不可用，等待恢复"}</span>
               ),
             ],
-            ["最后事件", <span>{fmtTime(st.lastEventAt, true)} <span className="text-xs text-muted-foreground">· {since(st.lastEventAt)}</span></span>],
-            ["重连 · 24h", <Mono>{st.reconnects24h} 次</Mono>],
-            ["已确认游标", <Mono>#{account.cursor.acked}</Mono>],
-            ["上游最新", <Mono>#{account.cursor.newest}</Mono>],
-            ["落后", <Mono className={lag > 100 ? "text-warn" : ""}>{lag} 条</Mono>],
-            ["最早可续读", <Mono>#{account.cursor.retainedFrom}</Mono>],
+            ["最后事件", st?.lastEventAt ? <span>{fmtTime(st.lastEventAt, true)} <span className="text-xs text-muted-foreground">· {since(st.lastEventAt)}</span></span> : "—"],
+            ["重连 · 24h", <Mono>{st ? `${st.reconnects24h} 次` : "—"}</Mono>],
+            ["已确认游标", <Mono>#{cur?.acked || "—"}</Mono>],
+            ["上游最新", <Mono>#{cur?.newest || "—"}</Mono>],
+            ["落后", <Mono className={lag !== null && lag > 100 ? "text-warn" : ""}>{lag === null ? "—" : `${fmtNum(lag)} 条`}</Mono>],
+            ["最早可续读", <Mono>#{cur?.retainedFrom || "—"}</Mono>],
             ["消费者名", <Mono>solwind</Mono>],
           ]}
         />
         <p className="mt-3 text-xs text-muted-foreground">游标过期时 solwind 会停止收消息并在总览告警，不会自动跳过缺口。</p>
+        {pipeline === "cursor_expired" && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button size="sm" variant={confirm ? "destructive" : "outline"} className="min-w-24" disabled={!!busy} onClick={() => (confirm ? run("skip", async () => (await clientAction("skip-to-latest", "已跳到最新游标", "跳过的范围已写入运行日志。")) && setConfirm(false)) : setConfirm(true))}>
+              {busy ? <Loader2 className="animate-spin" /> : <FastForward />}
+              {confirm ? "确认执行" : "跳到最新"}
+            </Button>
+            {confirm && (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
+                  取消
+                </Button>
+                <span className="text-xs text-error">缺口内的消息不会再收到，确认后立即生效。</span>
+              </>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -415,11 +440,10 @@ function StreamCard() {
 const LEVEL_OF = { info: "neutral", warn: "warn", review: "review", error: "error" } as const;
 
 /** agent-wechat 账号控制库：未完结工作（卡在上游的发送、同步、媒体）+ 存储占用。 */
-function UpstreamStorageCard() {
-  const u = upstreamStorage;
+function UpstreamStorageCard({ u }: { u: UpstreamStorage }) {
   const rows = Object.entries(u.unresolved).filter(([, n]) => n > 0);
   const attention = rows.filter(([k]) => ["review", "error"].includes(UNRESOLVED_META[k]?.level ?? "info"));
-  const max = Math.max(...u.tables.map((t) => t.bytes));
+  const max = Math.max(1, ...u.tables.map((t) => t.bytes));
   return (
     <Card>
       <CardHeader>
@@ -528,37 +552,62 @@ function UpstreamStorageCard() {
 }
 
 export function ClientPage() {
-  const s = useSession();
-  const d = useDaemon();
+  const { overview, stream } = useLive();
+  const auth = useAuth();
+  const header = <PageHeader title="微信客户端" description="solwind 内置 agent-wechat 作为微信客户端，绑定一个微信账号收发消息。" actions={stream === "reconnecting" ? <Reconnecting /> : undefined} />;
+  if (!overview)
+    return (
+      <div className="flex flex-col gap-4">
+        {header}
+        <Card>
+          <Loading />
+        </Card>
+      </div>
+    );
+  const { session: s, daemon: d, account, storage } = overview.client;
+  const managedHint = account ? account.daemon.mode === "managed" : auth.state === "ready" && auth.session.managed;
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="微信客户端" description="solwind 内置 agent-wechat 作为微信客户端，绑定一个微信账号收发消息。" />
+      {header}
 
       {d.kind === "ready" && (
         <>
-          {s.kind === "online" && <ProfileCard firstLoginDone={s.firstLoginDone} />}
-          {s.kind === "first_run" && (
+          {!s && (
+            <Card>
+              <CardContent className="flex flex-col gap-4 pt-4 sm:flex-row sm:items-center">
+                <span className="grid size-14 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+                  <CircleHelp className="size-6" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-base font-semibold">账号状态未知</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">正在读取微信账号的登录状态，读出后自动更新。期间入站管线暂停。</p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+          {s?.kind === "online" && <ProfileCard firstLoginDone={s.firstLoginDone} account={account} />}
+          {s?.kind === "first_run" && (
             <>
-              <Onboarding step={s.step} />
+              <Onboarding step={s.step} version={account?.daemon.version} />
               <LoginCard step={s.step} relogin={false} />
             </>
           )}
-          {s.kind === "signed_out" && (
+          {s?.kind === "signed_out" && (
             <>
               <ReasonCard s={s} />
-              <LoginCard step={s.step} relogin />
+              <LoginCard step={s.step} relogin alias={account?.alias} />
             </>
           )}
-          {(s.kind === "disconnected" || s.kind === "reconnecting") && <StatusCard s={s} />}
+          {(s?.kind === "disconnected" || s?.kind === "reconnecting") && <StatusCard s={s} />}
         </>
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <DaemonCard />
-        {s.kind !== "first_run" && <StreamCard />}
+        <DaemonCard d={d} account={account} managedHint={managedHint} />
+        {s?.kind !== "first_run" && <StreamCard d={d} account={account} />}
       </div>
-      {s.kind !== "first_run" && <UpstreamStorageCard />}
+      {s?.kind !== "first_run" && storage && <UpstreamStorageCard u={storage} />}
     </div>
   );
 }
