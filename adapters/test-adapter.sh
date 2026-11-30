@@ -24,3 +24,7 @@ cp -R "$root/adapters/$name/$plugin/." "$destination/"
 export HERMES_HOME="$venv/hermes-home"
 "$python" -m pytest -q -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function \
   --confcutdir="$destination" "$tests"
+if [ "$name" = hermes ]; then
+  "$venv/bin/hermes" plugins validate "$framework/$destination" --json
+  "$venv/bin/hermes" plugins doctor "$framework/$destination" --ci
+fi

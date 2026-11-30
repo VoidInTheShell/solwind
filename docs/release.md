@@ -29,6 +29,10 @@
 
 ## 发正式版
 
+发布前将 `VERSION`、Hermes `plugin.yaml`、AstrBot `metadata.yaml`、MaiBot `_manifest.json` 和 `pyproject.toml` 的插件版本同步到目标正式版，并运行 `python3 adapters/check-versions.py vX.Y.Z`。`release.yml` 会拒绝 tag 与上述版本不一致的发布；覆盖版本参数时也必须先提交这些元数据，再选择包含它们的预发布构建。
+
+Release notes 自动列出 `git rev-parse vX.Y.Z^{commit}` 的 40 位提交 SHA，以及 Hermes 固定 SHA 安装与 `install --force` 升级命令；不要把 annotated tag 对象 SHA 当作发布提交。Hermes 子目录安装不使用 `plugins update`、tree URL 或 `@tag`，配置与工具集作用域见 [后端插件指南](../adapters/README.md)。
+
 在 `dev` 的某个预发布确认稳定后：
 
 ```bash

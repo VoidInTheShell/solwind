@@ -148,15 +148,70 @@ docker compose -f server/compose.yaml exec solwind cat /data/panel/manager/boots
 
 - **访问令牌**：用 `openssl rand -hex 32` 等方式生成独立随机令牌，填在端点与后端两端。
 - **群过滤**：先将 `endpoints[].policy.inbound.groupMode` 设为 `allowlist`，在白名单中填写测试群的原生 ID（形如 `example@chatroom`，可在面板「会话与 ID」复制）。
+- **私聊过滤**：开启 `endpoints[].policy.inbound.privateEnabled`，在 `endpoints[].policy.inbound.privateAllowlist` 填入允许的原生用户 ID（如 `wxid_fixture_operator`）；空名单表示允许所有私聊，不是拒绝所有。
 - **权限策略**：发送类动作默认开启；撤回、群管理与好友申请默认关闭，按需单独启用。
 
 ### 2. 安装并配置后端适配器
 
-本仓库为三个主流框架维护了专用适配器（共用 `clients/python`，按原生 `wxid` / `@chatroom` 保存会话与权限，避免与 QQ 平台串号）：
+本仓库的专用适配器都内置客户端，按原生 `wxid` / `@chatroom` 保存会话与权限。下面统一使用刚创建的 `wsServer` 端点 `ws://solwind:3001` 作示例，替换为面板显示的实际端口、路径和同一令牌；后端容器必须能访问该地址（例如放入同一个 Docker 网络），容器里的 `127.0.0.1` 只指向自身。
 
-- **MaiBot**：仅支持 `wsServer`（正向 WS），见 [MaiBot 适配器说明](adapters/maibot/wechat_adapter/README.md)。
-- **Hermes**：支持 `wsServer`（`forward`）与 `wsClient`（`reverse`），见 [Hermes 适配器说明](adapters/hermes/wechat_onebot/README.md)。
-- **AstrBot**：支持 `wsServer`（`forward`）与 `wsClient`（`reverse`），见 [AstrBot 适配器说明](adapters/astrbot/astrbot_plugin_wechat_onebot/README.md)。
+**MaiBot**：从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-maibot-<ver>.zip`，解压内容到部署实际挂载的 `plugins/wechat_adapter/`（也可复制仓库同名目录，保留 `_vendor/`），在其中写入 `config.toml`：
+
+```toml
+[plugin]
+enabled = true
+config_version = "1.0.0"
+[client]
+url = "ws://solwind:3001"
+access_token = "REPLACE_WITH_ENDPOINT_TOKEN"
+connection_id = "wechat-primary"
+```
+
+MaiBot 自动安装 manifest 声明的普通依赖，无需另装客户端或设置 Python 路径；`adapter_policy.toml` 默认无需增加条目。配置后重启 MaiBot，保持 `connection_id` 稳定。详见 [MaiBot 说明](adapters/maibot/wechat_adapter/README.md)。
+
+**Hermes（>=0.22.5）**：从 Release notes 取 **40 位提交 SHA** 替换占位符，执行：
+
+```sh
+hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --ref <commit-sha> --yes-deps --enable
+# 升级使用新 SHA
+hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --force --ref <new-commit-sha> --yes-deps --enable
+```
+
+在所属 Hermes profile 的 `config.yaml` 添加：
+
+```yaml
+platforms:
+  wechat_onebot:
+    enabled: true
+    extra:
+      mode: forward
+      url: ws://solwind:3001
+      require_mention: true
+      allowed_groups: ["fixture@chatroom"]
+```
+
+在同一 profile 的 `.env` 写入：
+
+```dotenv
+WECHAT_ONEBOT_ACCESS_TOKEN=REPLACE_WITH_ENDPOINT_TOKEN
+WECHAT_ONEBOT_ALLOWED_USERS=wxid_fixture_operator
+```
+
+配置后执行 `hermes gateway restart`（Docker 部署按原方式重启 gateway 容器）。不要再单独执行 `hermes plugins enable`，它会把工具集加入其他平台；若已泄漏，对每个平台执行 `hermes tools disable wechat_onebot --platform <p>`，微信侧执行 `hermes tools disable qq --platform wechat_onebot`。子目录安装升级不用 `hermes plugins update`（v0.22.5 无交互会拒绝），也不用 tree URL 或 `@tag`。v0.22.5 必须使用包含 `connect(is_reconnect=True)` 修复的适配器；反向 WS 和完整权限配置见 [SETUP](adapters/hermes/wechat_onebot/SETUP.md)。
+
+**AstrBot**：下载 `solwind-adapter-astrbot-<ver>.zip`，在插件管理上传 ZIP 或填写资产下载 URL；也可复制到部署的 `data/plugins/astrbot_plugin_wechat_onebot/`，在 AstrBot Python 环境运行 `python -m pip install -r data/plugins/astrbot_plugin_wechat_onebot/requirements.txt`。重启 AstrBot 后创建类型为 `wechat_onebot` 的消息平台，填写：
+
+```json
+{"id":"wechat-main","type":"wechat_onebot","enable":true,"mode":"forward","url":"ws://solwind:3001","token":"REPLACE_WITH_ENDPOINT_TOKEN"}
+```
+
+保存并重启 AstrBot，使用原生微信 ID 配置管理员和权限，保持实例 `id` 稳定。反向连接及媒体配置见 [AstrBot 说明](adapters/astrbot/astrbot_plugin_wechat_onebot/ENABLE.md)。
+
+### 3. 确认接入成功
+
+面板「OneBot 端点」显示后端已连接；后端加载独立微信平台并完成 `get_version_info` / 能力发现，日志无客户端导入、鉴权或平台不匹配错误，表示链路就绪。用白名单测试私聊或在允许的群中 @ 机器人，面板应出现对应事件与发送记录，后端应建立原生微信 ID 的会话并处理回复；在手机实际收到才确认收件成功。Hermes 群聊默认必须 @；同时检查网关白名单与框架自己的权限。
+
+MaiBot 与 Hermes 的实号后端 E2E 已于 2026-11-30 验证；AstrBot 目前仅声明假网关自动测试通过。后端无法连接时先检查端点端口/路径、令牌和容器网络；收不到私聊检查 `privateAllowlist`，媒体失败检查 `media.proxy.publicBaseUrl` 是否从后端可达。
 
 完整安装命令、Release ZIP 获取与升级步骤见 [后端适配器总览](adapters/README.md)。若使用 Docker Compose 将 SolWind 与后端部署在同一网络中，可参考叠加模板 [compose.backends.yaml](server/deploy/examples/compose.backends.yaml)。
 
@@ -164,7 +219,7 @@ docker compose -f server/compose.yaml exec solwind cat /data/panel/manager/boots
 
 ### 配置来源
 
-- **运行期配置（权威来源）**：保存在数据目录 `<dataDir>/config.json`（共 146 项配置），通过管理面板的「设置」和「OneBot 端点」修改。大多数项支持热生效，监听地址、端口与上游模式改动需要重启。
+- **运行期配置（权威来源）**：保存在数据目录 `<dataDir>/config.json`（共 147 项配置），通过管理面板的「设置」和「OneBot 端点」修改。大多数项支持热生效，监听地址、端口与上游模式改动需要重启。
 - **环境变量（仅启动引导与 Compose 编排）**：容器和本地启动不再读取旧原型的 `ONEBOT_*`、`WECHAT_*` 或 `MANAGER_*` 变量。
 
 ### 环境变量

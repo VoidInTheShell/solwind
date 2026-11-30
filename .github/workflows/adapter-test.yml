@@ -8,9 +8,12 @@ on:
       repository:
         type: string
         required: true
-      commit:
+      ref:
         type: string
         required: true
+      experimental:
+        type: boolean
+        default: false
       python:
         type: string
         default: '3.12'
@@ -19,18 +22,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    continue-on-error: ${{ inputs.experimental }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository }}
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.ref }}
           path: framework
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python }}
       - name: Verify committed client copies
         run: |
+          python adapters/check-versions.py
           python adapters/sync-client.py
           git diff --exit-code -- adapters
           test -z "$(git ls-files --others --exclude-standard adapters)"
