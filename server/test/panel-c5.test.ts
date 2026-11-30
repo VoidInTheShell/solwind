@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
+import { waitFor as until } from './support/wait-for.ts';
 import WebSocket from 'ws';
 import { startPanel } from '../src/panel/server.ts';
 import type { PanelOptions } from '../src/panel/server.ts';
@@ -16,11 +16,6 @@ import type { NativePort } from '../src/contract/native.ts';
 import type { Message } from '../src/contract/panel-api.ts';
 import { createFakeAgentWechat } from './support/fake-agent-wechat/index.ts';
 import { fixtureGroupId, fixturePeerId, fixturePng, fixtureSelfId } from './support/fake-agent-wechat/fixtures.ts';
-
-async function until(check: () => unknown, name: string) {
-  for (let i = 0; i < 500; i++) { if (check()) return; await delay(10); }
-  assert.fail('Timed out: ' + name);
-}
 
 async function stateStream(base: string, cookie: string) {
   const abort = new AbortController();
@@ -81,6 +76,7 @@ test('avatar route: cached image with ETag/304, misses fall back with one upstre
   // Both are valid 404s; which one depends on whether the background refresh finished in time.
   assert.ok(['avatar_unavailable', 'avatar_refreshing'].includes((await miss.json()).error.code));
   assert.match(miss.headers.get('cache-control')!, /max-age=60/);
+  await until(() => loads.filter(id => id === 'wxid_fixture_missing').length === 2, 'avatar refresh reload');
   await get(`/api/avatars/wxid_fixture_missing?room=${room}`);
   assert.deepEqual(refreshes, [['wxid_fixture_missing', fixtureGroupId]], 'one upstream refresh with group context');
   // Miss → one refresh → one reload; the miss after the refresh is remembered briefly.

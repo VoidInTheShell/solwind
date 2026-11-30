@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
+import { waitFor as until } from './support/wait-for.ts';
 import WebSocket from 'ws';
 import { startSolwind } from '../src/runtime/solwind.ts';
 import { EndpointObserver, sanitize, oneBotLabel, DebugSendTracker } from '../src/panel/runtime-observer.ts';
@@ -15,10 +15,6 @@ import type { ActivityRow, Endpoint, InvokeResult, LogLine, Page } from '../src/
 import { createFakeAgentWechat } from './support/fake-agent-wechat/index.ts';
 import { fixtureGroupId, fixturePeerId } from './support/fake-agent-wechat/fixtures.ts';
 
-async function until(check: () => unknown, name: string) {
-  for (let i = 0; i < 500; i++) { if (check()) return; await delay(10); }
-  assert.fail('Timed out: ' + name);
-}
 async function sse(base: string, path: string, cookie: string) {
   const abort = new AbortController();
   const response = await fetch(base + path, { headers: { Cookie: cookie }, signal: abort.signal });
@@ -72,7 +68,7 @@ async function composed(t: test.TestContext, extra: Record<string, unknown> = {}
 }
 
 test('debug send without a key gets debug-<uuid>, returns stages, then send-status follows upstream', async t => {
-  const c = await composed(t, { 'upstream.sendTimeoutMs': 100 });
+  const c = await composed(t, { 'upstream.sendTimeoutMs': 2000 });
   const state = await sse(c.base, '/api/state/stream', c.cookie); c.closers.push(state.close);
   const userId = c.runtime.store.peer('user', fixturePeerId).num;
   const response = await c.post('/api/debug/invoke', { action: 'send_private_msg', params: { user_id: userId, message: 'Fixture debug send' } });
@@ -103,10 +99,10 @@ test('wsServer endpoint reports listening / connected from its transport', async
   const state = async () => (await c.get<Endpoint[]>('/api/endpoints')).find(e => e.id === 'fixture_ws')!.state;
   assert.equal(await state(), 'listening');
   const ws = await c.connect();
-  await until(async () => true, 'tick');
+  await until(async () => await state() === 'connected', 'endpoint connected');
   assert.equal(await state(), 'connected');
   ws.terminate();
-  for (let i = 0; i < 100 && await state() !== 'listening'; i++) await delay(10);
+  await until(async () => await state() === 'listening', 'endpoint listening after disconnect');
   assert.equal(await state(), 'listening');
 });
 
@@ -186,7 +182,7 @@ test('wsServer rejecting a wrong token shows auth_failed with one conn log, clea
   assert.equal(logs.items.filter(l => l.kind === 'conn' && l.name === 'auth_failed').length, 1, 'repeated rejections log once');
   const good = new WebSocket(`ws://127.0.0.1:${port()}/`, { headers: { Authorization: 'Bearer fixture_endpoint_token' } });
   c.closers.push(() => good.terminate()); await once(good, 'open');
-  for (let i = 0; i < 100 && await state() !== 'connected'; i++) await delay(10);
+  await until(async () => await state() === 'connected', 'authenticated endpoint connected');
   assert.equal(await state(), 'connected');
   assert.ok((await c.get<Page<{ kind: string; name: string }>>('/api/endpoints/fixture_ws/logs?pageSize=50')).items.some(l => l.kind === 'conn' && l.name === 'connected'));
 });

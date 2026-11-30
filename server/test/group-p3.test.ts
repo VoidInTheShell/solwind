@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TextEventConverter } from '../src/inbound/converter.ts';
-import { setTimeout as delay } from 'node:timers/promises';
+import { waitFor } from './support/wait-for.ts';
 import { OneBotDispatcher } from '../src/actions/onebot.ts';
 import { NativeClient } from '../src/native/client.ts';
 import { ContractNative } from '../src/native/port.ts';
@@ -19,7 +19,7 @@ import { friendRequestFlag } from '../src/message/friend-request.ts';
 
 const binding = { serverId: 'fixture_server', accountId: fixtureAccountId, ownUsername: fixtureSelfId };
 const request = { id: 'fixture_request', peerId: fixturePeerId, version: 'fixture-version/2', actionable: true, attention: true, direction: 'incoming', displayName: 'Fixture', message: 'Fixture verification', history: [], isContact: false, state: 'request_received', updatedAt: 1 };
-async function setup(t: test.TestContext, admin = true, timeout = 200) {
+async function setup(t: test.TestContext, admin = true, timeout = 5000) {
   const fake = await createFakeAgentWechat({ token: 'fixture_token', tokens: { fixture_token: admin ? ['read', 'admin'] : ['read'] } });
   t.after(() => fake.close());
   fake.control.seed({ groups: [{ id: fixtureGroupId }], members: { [fixtureGroupId]: [{ id: fixturePeerId }, { id: fixtureSelfId }] }, contactRequests: [request] });
@@ -42,12 +42,8 @@ function action(h: Awaited<ReturnType<typeof setup>>, name: typeof names[number]
   }
 }
 async function settle(h: Awaited<ReturnType<typeof setup>>, state: string) {
-  for (let i = 0; i < 100; i++) {
-    const op = h.fake.control.snapshot().operations[0];
-    if (op) { h.fake.control.driveOperation(op.id, state); return; }
-    await delay(2);
-  }
-  assert.fail('fake never received mutation');
+  await waitFor(() => h.fake.control.snapshot().operations.length > 0, 'fake received mutation');
+  h.fake.control.driveOperation(h.fake.control.snapshot().operations[0].id, state);
 }
 for (const name of names) {
   test(`${name}: policy and admin scope, success, failure and pending deadline`, async t => {
@@ -73,7 +69,7 @@ for (const name of names) {
       }
     });
     await t.test('pending timeout submits once', async t => {
-      const h = await setup(t, true, 30), result = await h.invoke(action(h, name));
+      const h = await setup(t, true, 1000), result = await h.invoke(action(h, name));
       assert.equal(result.status, 'failed'); assert.equal(result.retcode, 1504); assert.match(result.message, /do not retry/);
       assert.equal(h.fake.control.snapshot().operations.length, 1);
     });
@@ -140,13 +136,31 @@ test('mapped friend/group recalls, server-only recalls and unknown IDs never all
 });
 
 for (const phase of ['submit', 'poll'] as const) test(`operation deadline bounds a hung ${phase} request without resubmission`, async t => {
-  const h = await setup(t, true, 80);
-  h.fake.control.fault({ method: phase === 'submit' ? 'PATCH' : 'GET', path: phase === 'submit' ? '/groups/*' : '/operations/*', latencyMs: 250 });
-  const start = Date.now(), result = await h.invoke(action(h, 'set_group_name'));
-  assert.equal(result.retcode, 1504); assert.ok(Date.now() - start < 230);
-  await delay(260);
+  const h = await setup(t, true, 1000);
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let entered = false;
+  // Hold the contract port unresolved until after the caller's deadline, independent of CPU speed.
+  if (phase === 'submit') {
+    const rename = h.native.renameGroup.bind(h.native);
+    h.native.renameGroup = async (...args) => {
+      const operation = await rename(...args); entered = true;
+      await release.promise; return operation;
+    };
+  } else {
+    const poll = h.native.operation.bind(h.native);
+    h.native.operation = async (...args) => {
+      const operation = await poll(...args); entered = true;
+      await release.promise; return operation;
+    };
+  }
+  const pending = h.invoke(action(h, 'set_group_name'));
+  await waitFor(() => entered, 'hung operation request entered');
+  assert.equal((await pending).retcode, 1504, 'returns while the upstream request remains unresolved');
+  release.resolve();
   assert.equal(h.fake.requests.filter(r => r.method === 'PATCH').length, 1);
 });
+
 test('own explicit card ID succeeds and group recall uses a supplied operator and endpoint filtering', async t => {
   const h = await setup(t), self = h.store.peer('user', fixtureSelfId).num;
   const changing = h.invoke({ action: 'set_group_card', params: { group_id: h.group_id, user_id: self, card: '' } });

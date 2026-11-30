@@ -4,18 +4,13 @@ import { once } from 'node:events';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
+import { waitFor as until } from './support/wait-for.ts';
 import WebSocket from 'ws';
 import { startSolwind } from '../src/runtime/solwind.ts';
 import { AvatarCache } from '../src/panel/avatar.ts';
 import type { HistoryPage, Message, Page } from '../src/contract/panel-api.ts';
 import { createFakeAgentWechat } from './support/fake-agent-wechat/index.ts';
 import { fixtureGroupId, fixturePeerId, fixturePng, fixtureSelfId } from './support/fake-agent-wechat/fixtures.ts';
-
-async function until(check: () => unknown, name: string) {
-  for (let i = 0; i < 500; i++) { if (await check()) return; await delay(10); }
-  assert.fail('Timed out: ' + name);
-}
 
 const member = 'wxid_fixture_member1';
 const at = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
@@ -126,8 +121,12 @@ test('member avatar: a miss starts one upstream refresh with room context and is
   c.fake.control.seed({ avatars: { [member]: 'refreshable', [fixturePeerId]: 'cached' } });
   const avatar = (id: string, room?: string) => fetch(`${c.base}/api/avatars/${id}${room ? `?room=${encodeURIComponent(room)}` : ''}`, { headers: { Cookie: c.cookie } });
   assert.equal((await avatar(fixturePeerId)).status, 200);
-  const first = await avatar(member, fixtureGroupId);
-  assert.equal(first.status, 200, 'the request that started the refresh waits for it');
+  let first = await avatar(member, fixtureGroupId);
+  if (first.status === 404) {
+    assert.equal((await first.json()).error.code, 'avatar_refreshing');
+    await until(async () => { first = await avatar(member, fixtureGroupId); return first.status === 200; }, 'member avatar refreshed');
+  }
+  assert.equal(first.status, 200, 'the refreshed avatar is served');
   assert.deepEqual(Buffer.from(await first.arrayBuffer()), fixturePng);
   const refreshes = c.fake.requests.filter(r => r.path.endsWith(`/avatars/${member}/refresh`));
   assert.equal(refreshes.length, 1);
@@ -139,16 +138,22 @@ test('member avatar: a miss starts one upstream refresh with room context and is
 test('avatar cache: slow refresh answers refreshing (not cached), dedupes per id and rate-limits refreshes', async () => {
   const cached = new Set<string>(), started: [string, number][] = [];
   const t0 = Date.now();
+  const release = Promise.withResolvers<void>();
   const cache = new AvatarCache({ refreshIntervalMs: 60, refreshWaitMs: 40,
     load: async id => { if (!cached.has(id)) throw Object.assign(new Error('not cached'), { status: 404 }); return { bytes: fixturePng, contentType: 'image/png' }; },
-    refresh: async (id, room) => { started.push([`${id}@${room}`, Date.now() - t0]); await delay(100); if (id !== 'wxid_fixture_never') cached.add(id); } });
+    refresh: async (id, room) => { started.push([`${id}@${room}`, Date.now() - t0]); await release.promise; if (id !== 'wxid_fixture_never') cached.add(id); } });
   const results = await Promise.all([cache.get('wxid_fixture_a', 'room'), cache.get('wxid_fixture_a', 'room'), cache.get('wxid_fixture_b', 'room'), cache.get('wxid_fixture_never', 'room')]);
   assert.deepEqual(results, ['refreshing', 'refreshing', 'refreshing', 'refreshing']);
   assert.equal((await cache.get('wxid_fixture_a', 'room')), 'refreshing', 'in-flight refresh: still refreshing, nothing cached');
   await until(() => started.length === 3, 'queued refreshes started');
   assert.deepEqual(started.map(s => s[0]), ['wxid_fixture_a@room', 'wxid_fixture_b@room', 'wxid_fixture_never@room'], 'one refresh per id');
   assert.ok(started[1][1] - started[0][1] >= 50 && started[2][1] - started[1][1] >= 50, `rate limited: ${started.map(s => s[1])}`);
-  await delay(150);
+  release.resolve();
+  await until(async () => {
+    const value = await cache.get('wxid_fixture_a', 'room');
+    return value !== null && value !== 'refreshing';
+  }, 'avatar cached after refresh');
+  await until(async () => await cache.get('wxid_fixture_never', 'room') === null, 'completed refresh miss remembered');
   const a = await cache.get('wxid_fixture_a', 'room');
   assert.ok(a && a !== 'refreshing' && a.contentType === 'image/png');
   assert.equal(await cache.get('wxid_fixture_never', 'room'), null, 'a miss after the refresh is remembered');

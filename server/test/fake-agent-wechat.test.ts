@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { waitFor } from './support/wait-for.ts';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -185,12 +186,13 @@ test('idempotency preserves sends, jobs and login attempts; conflicting bodies n
 });
 
 test('login QR flow, expiry, cancellation and connection changes', async t => {
-  const f = await setup(t, { loginExpiryMs: 30 });
+  const f = await setup(t, { loginExpiryMs: 1000 });
   const login = await call(f, 'POST', root + '/login-attempts', {}, { status: 202 }); assert.equal(login.state, 'awaiting_scan');
   f.control.driveOperation(login.id, 'awaiting_approval'); f.control.driveOperation(login.id, 'succeeded');
   assert.equal((await call(f, 'GET', root)).connection, 'online');
   f.control.setConnection('reconnecting'); assert.equal((await call(f, 'GET', root)).connection, 'reconnecting');
-  const expired = await call(f, 'POST', root + '/login-attempts', {}, { status: 202 }); await delay(50);
+  const expired = await call(f, 'POST', root + '/login-attempts', {}, { status: 202 });
+  await waitFor(async () => (await call(f, 'GET', `${root}/login-attempts/${expired.id}`)).result?.code === 'operation_expired', 'login expiry');
   assert.equal((await call(f, 'GET', `${root}/login-attempts/${expired.id}`)).result.code, 'operation_expired');
   assert.equal((await call(f, 'GET', `${root}/login-attempts/${expired.id}/qr`, undefined, { status: 410 })).error.code, 'operation_expired');
 });
@@ -212,8 +214,10 @@ test('scope and account grants, quote read scope, unknown routes and secret-free
 
 test('messages keep opaque IDs, delayed voice commits update in order, own-only recalls', async t => {
   const f = await setup(t);
+  await call(f, 'GET', root + '/messages/fixture-late', undefined, { status: 404 });
   f.control.delayMessage({ id: 'fixture-late', type: 34, body: null }, { commitMs: 10, updateMs: 25, patch: { body: 'Fixture transcription' } });
-  await call(f, 'GET', root + '/messages/fixture-late', undefined, { status: 404 }); await delay(40);
+  assert.ok(!f.control.snapshot().messages.some(message => message.id === 'fixture-late'), 'commit is deferred');
+  await waitFor(() => f.control.snapshot().events.some(event => event.kind === 'message.updated'), 'delayed voice update');
   const m = await call(f, 'GET', root + '/messages/fixture-late'); assert.equal(m.body, 'Fixture transcription'); assert.equal(m.serverId, '18446744073709551001');
   assert.deepEqual(f.control.snapshot().events.map(e => e.kind), ['message.committed', 'message.updated']);
   assert.equal((await call(f, 'POST', root + '/messages/fixture-late/recall', { serverId: m.serverId }, { key: 'fixture-not-own', status: 409 })).error.code, 'recall_target_unavailable');

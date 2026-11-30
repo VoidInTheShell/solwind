@@ -64,7 +64,8 @@ CMD ["node", "deploy/entry.js", "--headless"]
 # Production dependencies only, fake upstream and no external network.
 FROM headless AS test
 COPY server/test/ ./test/
-COPY server/scripts/*smoke* ./scripts/
+# Tests import helpers under scripts/ (e.g. scripts/e2e-real), not just the smoke scripts.
+COPY server/scripts/ ./scripts/
 CMD ["sh", "-c", "node --test --test-concurrency=1 test/*.test.ts && node scripts/runtime-smoke.js"]
 
 FROM runtime AS managed-base
