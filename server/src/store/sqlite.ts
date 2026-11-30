@@ -181,11 +181,15 @@ export class Store {
     } finally { if (fd !== undefined) closeSync(fd); }
     try {
       this.#db = new DatabaseSync(path);
-      this.#db!.exec('PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
-      // SQLite's kernel-backed exclusive lock serializes stale-lock reclamation.
-      // Two simultaneous recoverers can never unlink each other's new live lock.
+      this.#db!.exec('PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; BEGIN IMMEDIATE');
+      // SQLite's kernel-backed RESERVED lock serializes stale-lock reclamation without
+      // the SHARED->EXCLUSIVE upgrade race when two recoverers start simultaneously.
       this.#acquireLock();
       this.#db!.exec(`
+        PRAGMA busy_timeout=5000;
+        COMMIT;
+        PRAGMA journal_mode=DELETE;
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         INSERT OR IGNORE INTO metadata VALUES ('cursor', '0');
         CREATE TABLE IF NOT EXISTS peers (
@@ -210,6 +214,7 @@ export class Store {
           PRIMARY KEY(endpoint_id,event_id)
         );
         COMMIT;
+        PRAGMA busy_timeout=0;
       `);
     } catch (cause) {
       try { this.#db?.close(); } finally { this.#db = undefined; this.#releaseLock(); }
