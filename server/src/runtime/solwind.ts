@@ -132,7 +132,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     // Design: browser uploads are staged in the data dir and are always allowed as file:// sources.
     media.alwaysAllowedDirs = [join(root, 'debug-uploads')];
     const actions = new OneBotDispatcher({ native: traced, store, binding, media,
-      endpoint: id => effective.endpoints.find(ep => ep.id === id)!, panelEndpoint: panelEndpoint(), sendTimeoutMs: upstream.sendTimeoutMs, requestTimeoutMs: upstream.requestTimeoutMs });
+      endpoint: id => effective.endpoints.find(ep => ep.id === id)!, panelEndpoint: panelEndpoint(), sendTimeoutMs: upstream.sendTimeoutMs, requestTimeoutMs: upstream.requestTimeoutMs,
+      config: () => effective });
     const dispatcher: ActionDispatcher = { async invoke(request, identity) {
       if (intake?.state === 'identity_mismatch') return { status: 'failed', retcode: 1503, data: null, message: 'Upstream account does not match this data directory.', wording: 'identity_mismatch', ...('echo' in request ? { echo: request.echo } : {}) };
       const start = Date.now();

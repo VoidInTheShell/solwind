@@ -1,11 +1,13 @@
-import type { StorePort, IdMapRow, MessageMapRow, SendIntentRow } from '../../../src/contract/store.ts';
+import type { StorePort, PanelStorePort, IdMapRow, MessageMapRow, SendIntentRow } from '../../../src/contract/store.ts';
 import type { NativePort, NativeMessage } from '../../../src/contract/native.ts';
 import type { EndpointConfig } from '../../../src/contract/config.ts';
 
 export function memoryStore() {
   const peers: IdMapRow[] = [], messages: MessageMapRow[] = [], sends: SendIntentRow[] = [];
   let inTransaction = false;
-  const store: StorePort = {
+  const conversations: ReturnType<PanelStorePort['conversations']> = [];
+  const store: StorePort & Pick<PanelStorePort, 'conversations'> = {
+    conversations: () => conversations,
     bind() {}, transaction(work) { inTransaction = true; try { return work(); } finally { inTransaction = false; } },
     peer(kind, native) { let row = peers.find(r => r.kind === kind && r.native === native); if (!row) { row = { kind, native, num: peers.length + 1000000000, first_seen: '' }; peers.push(row); } return row; },
     nativePeer: (kind, num) => peers.find(r => r.kind === kind && r.num === num),
@@ -17,13 +19,15 @@ export function memoryStore() {
     updateSend(endpoint, key, patch) { Object.assign(sends.find(r => r.endpoint_id === endpoint && r.key === key)!, patch); },
     cursor: consumer => ({ consumer, persisted: '', acked: '', updated_at: '' }), acceptEvent() {}, markAcked() {}, pending: () => [], settleDelivery() {}, claimPost: () => { throw Error('unused'); }, settlePost() {}, appendEndpointLog() {}, close() {},
   };
-  return { store, peers, messages, sends, inTransaction: () => inTransaction };
+  return { store, peers, messages, sends, conversations, inTransaction: () => inTransaction };
 }
 export const binding = { serverId: 'fixture_server', accountId: 'fixture_account', ownUsername: 'wxid_fixture_self' };
 export function endpoint(): EndpointConfig {
   // Only fields consumed by B1; other transport/config fields are irrelevant to these port tests.
   return { id: 'fixture_endpoint', messageFormat: 'array', reportSelfMessage: false, compat: { identity: 'solwind' }, policy: {
     inbound: { privateEnabled: true, groupMode: 'all', groupAllowlist: [], groupBlocklist: [], userBlocklist: [], conversationTypes: ['T01', 'T02', 'T03'], groupAtSelfOnly: false, officialAccountAsNotice: false, systemAsNotice: false },
+    outbound: { targetScope: 'mapped_only', replyWindowSeconds: 3600 },
+    rateLimit: { perConversationPerMinute: 0, globalPerMinute: 0, burst: 5, onExceed: 'queue' },
     actions: { send: true, deny: [], extraAllow: [] }, unsupportedSegment: 'reject',
   } } as EndpointConfig;
 }

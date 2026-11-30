@@ -1528,6 +1528,14 @@ export class ContractStore implements StorePort, PanelStorePort, AccountStatsSto
       .all(endpointId, cursor).map(row => ({ account_id: row.account_id as string, message_native: row.message_native as string }));
   }
 
+  recordFilteredDelivery(endpointId: string, accountId: string, messageNative: string, cursor: string): void {
+    this.#dbOrThrow().prepare(`
+      INSERT INTO deliveries (endpoint_id, account_id, message_native, cursor, state, reason, updated_at)
+      VALUES (?, ?, ?, ?, 'filtered', 'policy_filtered', ?)
+      ON CONFLICT(endpoint_id, account_id, message_native, cursor) DO NOTHING
+    `).run(endpointId, accountId, messageNative, cursor, this.#nowIso());
+  }
+
   deliveries(accountId: string, messageNative: string): DeliveryRow[] {
     const db = this.#dbOrThrow();
     const acc = accountId;

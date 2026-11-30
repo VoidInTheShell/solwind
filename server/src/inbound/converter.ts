@@ -1,5 +1,5 @@
 import type { NativePort, KnownNativeEvent, NativeMessage, NativeMessagePage, NativeContactRequest } from '../contract/native.ts';
-import type { StorePort, EventConverter, PreparedInbound, StoreBinding, MessageMapRow } from '../contract/store.ts';
+import type { StorePort, PanelStorePort, EventConverter, PreparedInbound, StoreBinding, MessageMapRow } from '../contract/store.ts';
 import type { EndpointConfig } from '../contract/config.ts';
 import type { MessageEvent, MessageInfo, OneBotEvent } from '../contract/onebot.ts';
 import { buildSender, classifyConversation, convertInboundMessageSegments, formatMessageContent, isGroupThreadId, isMentioningSelf, isSystemPromptMessage, isSkippedSystemMessage } from '../message/index.ts';
@@ -12,9 +12,9 @@ const PUSHED_ORIGINS = new Set(['live', 'catchup', 'local_send']);
 interface PreparedText extends PreparedInbound { friendRequest?: NativeContactRequest; recalled?: MessageMapRow; quotedMessage?: NativeMessage; mediaSegments?: MessageSegment[] }
 
 export class TextEventConverter implements EventConverter {
-  readonly native: NativePort; readonly store: StorePort; readonly binding: StoreBinding;
+  readonly native: NativePort; readonly store: StorePort & Pick<PanelStorePort, 'conversations'>; readonly binding: StoreBinding;
   readonly media?: MediaService;
-  constructor(native: NativePort, store: StorePort, binding: StoreBinding, media?: MediaService) { this.media = media; this.native = native; this.store = store; this.binding = binding; }
+  constructor(native: NativePort, store: StorePort & Pick<PanelStorePort, 'conversations'>, binding: StoreBinding, media?: MediaService) { this.media = media; this.native = native; this.store = store; this.binding = binding; }
   async prepare(event: KnownNativeEvent): Promise<PreparedText> {
     if (event.kind === 'friend_request.updated') return { event, friendRequest: await this.native.contactRequest(event.data.requestId) };
     if (event.kind === 'message.recalled') {
@@ -80,12 +80,14 @@ export class TextEventConverter implements EventConverter {
         post_type: 'request', request_type: 'friend', user_id: this.store.peer('user', request.peerId).num,
         comment: request.message, flag: friendRequestFlag(request.id, request.version), wechat: { platform: 'wechat', user: request.peerId } }];
     }
+    const forward = m ? this.store.conversations().find(row => row.native === m.threadId)?.forward : undefined;
+    if (forward === 'off') return [];
     if (event.kind === 'message.recalled') {
       if (!prepared.recalled || !m) return [];
       const group = isGroupThreadId(m.threadId), policy = endpoint.policy.inbound;
       const sender = m.senderId ?? (m.direction === 'outgoing' ? this.binding.ownUsername : m.threadId);
       if (policy.userBlocklist.includes(sender)) return [];
-      if (group ? policy.groupMode === 'none' || policy.groupMode === 'allowlist' && !policy.groupAllowlist.includes(m.threadId) || policy.groupMode === 'blocklist' && policy.groupBlocklist.includes(m.threadId) : !policy.privateEnabled) return [];
+      if (forward !== 'on' && (group ? policy.groupMode === 'none' || policy.groupMode === 'allowlist' && !policy.groupAllowlist.includes(m.threadId) || policy.groupMode === 'blocklist' && policy.groupBlocklist.includes(m.threadId) : !policy.privateEnabled)) return [];
       const base = { time: Math.floor(Date.parse(event.createdAt) / 1000), self_id: this.store.peer('user', this.binding.ownUsername).num,
         post_type: 'notice' as const, user_id: this.store.peer('user', sender).num, message_id: prepared.recalled.num,
         wechat: { platform: 'wechat' as const, user: sender, thread_id: m.threadId, message_id: m.id, server_id: event.data.serverId } };
@@ -102,14 +104,14 @@ export class TextEventConverter implements EventConverter {
     const group = isGroupThreadId(m.threadId);
     if (p.userBlocklist.includes(m.senderId ?? '')) return [];
     const category = classifyConversation(m.threadId, prepared.contact, prepared.group);
-    if (!p.conversationTypes.includes(category)) return [];
+    if (forward !== 'on' && !p.conversationTypes.includes(category)) return [];
     if (group) {
-      if (p.groupMode === 'none' || p.groupMode === 'allowlist' && !p.groupAllowlist.includes(m.threadId) || p.groupMode === 'blocklist' && p.groupBlocklist.includes(m.threadId)) return [];
+      if (forward !== 'on' && (p.groupMode === 'none' || p.groupMode === 'allowlist' && !p.groupAllowlist.includes(m.threadId) || p.groupMode === 'blocklist' && p.groupBlocklist.includes(m.threadId))) return [];
       if (p.groupAtSelfOnly && !isMentioningSelf(m, this.binding.ownUsername)) return [];
-    } else if (!p.privateEnabled) return [];
+    } else if (forward !== 'on' && !p.privateEnabled) return [];
     if (isSkippedSystemMessage(m)) return [];
     const noticeType = category === 'T04' ? 'wechat_official_message' : category === 'T05' || isSystemPromptMessage(m) ? 'wechat_system' : undefined;
-    if (category === 'T04' && !p.officialAccountAsNotice || category === 'T05' && !p.systemAsNotice) return [];
+    if (forward !== 'on' && (category === 'T04' && !p.officialAccountAsNotice || category === 'T05' && !p.systemAsNotice)) return [];
     const view = this.view(prepared, endpoint.messageFormat, endpoint.compat.voiceFormat);
     if (noticeType) return [{ ...view, self_id: this.store.peer('user', this.binding.ownUsername).num, user_id: view.sender.user_id, post_type: 'notice', notice_type: noticeType }];
     const base = { ...view, self_id: this.store.peer('user', this.binding.ownUsername).num, user_id: view.sender.user_id, post_type: outgoing ? 'message_sent' as const : 'message' as const, font: 0 };

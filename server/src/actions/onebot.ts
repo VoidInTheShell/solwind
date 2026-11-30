@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { NativePort, NativeSendResponse, NativeOperation } from '../contract/native.ts';
-import type { StorePort, StoreBinding, InvocationIdentity, ActionDispatcher, SendIntentRow } from '../contract/store.ts';
-import type { EndpointConfig } from '../contract/config.ts';
+import type { StorePort, PanelStorePort, StoreBinding, InvocationIdentity, ActionDispatcher, SendIntentRow } from '../contract/store.ts';
+import type { EndpointConfig, GatewayConfig } from '../contract/config.ts';
 import type { ActionRequest, ActionResponse, ActionName, CapabilityResult, SendPendingData, SendStatusResult } from '../contract/onebot.ts';
 import { normalizeOutgoingMessage, planOutboundParts, parseOneBotId, MessageValidationError } from '../message/index.ts';
+import { SendRateLimiter } from './rate-limit.ts';
 import { Resources, allPages } from './resources.ts';
 import { MediaService } from '../media/service.ts';
 import type { NativeGroupMember } from '../contract/native.ts';
@@ -15,12 +16,14 @@ const actions: ActionName[] = [...groupActions, 'set_friend_add_request', 'get_f
 const unsupported = ['set_group_ban', 'set_group_whole_ban', 'set_group_admin', 'send_group_forward_msg', 'send_private_forward_msg', 'send_poke'];
 function fail(wording: string, message: string, retcode: 1400 | 1403 | 1404 | 1500 | 1503 | 1504 = 1400): never { throw new MessageValidationError(wording, message, retcode); }
 export interface DispatcherOptions {
-  native: NativePort; store: StorePort; binding: StoreBinding;
+  native: NativePort; store: StorePort & Pick<PanelStorePort, 'conversations'>; binding: StoreBinding;
   endpoint: (id: string) => EndpointConfig; panelEndpoint: EndpointConfig;
+  config?: () => GatewayConfig;
   media?: MediaService;
   sendTimeoutMs: number; requestTimeoutMs?: number; version?: string;
 }
 export class OneBotDispatcher implements ActionDispatcher {
+  readonly rateLimiter = new SendRateLimiter();
   readonly converter: TextEventConverter;
   readonly media: MediaService;
   readonly resources: Resources;
@@ -29,7 +32,14 @@ export class OneBotDispatcher implements ActionDispatcher {
   constructor(options: DispatcherOptions) { this.options = options; this.media = options.media ?? new MediaService(options.native); this.resources = new Resources(options.native, options.store); this.converter = new TextEventConverter(options.native, options.store, options.binding, this.media); }
   async invoke(request: ActionRequest, identity: InvocationIdentity): Promise<ActionResponse> {
     try {
-      const endpoint = identity.kind === 'endpoint' ? this.options.endpoint(identity.endpointId) : this.options.panelEndpoint;
+      const endpoint = identity.kind === 'endpoint' ? this.options.endpoint(identity.endpointId) : {
+        ...this.options.panelEndpoint,
+        policy: {
+          ...this.options.panelEndpoint.policy,
+          actions: { ...this.options.panelEndpoint.policy.actions, send: true, recall: true, groupAdmin: true, friendRequest: true, deny: [] },
+          outbound: { ...this.options.panelEndpoint.policy.outbound, targetScope: 'mapped_only' as const },
+        },
+      };
       if (endpoint.policy.actions.deny.includes(request.action)) fail('action_forbidden', 'This action is disabled for this endpoint.', 1403);
       const data = await this.execute(request, endpoint);
       return { status: 'ok', retcode: 0, data, message: '', wording: '', ...('echo' in request ? { echo: request.echo } : {}) };
@@ -42,6 +52,7 @@ export class OneBotDispatcher implements ActionDispatcher {
     const { native, store, binding } = this.options;
     switch (request.action) {
       case 'set_group_name': case 'set_group_leave': case 'set_group_kick': case 'set_group_card': {
+        if (this.options.config?.().features.groupAdmin === false) fail('action_forbidden', 'Group administration is disabled globally.', 1403);
         if (!endpoint.policy.actions.groupAdmin) fail('action_forbidden', 'Group administration is disabled for this endpoint.', 1403);
         const group = this.resources.peer('group', request.params.group_id);
         const headers = { 'Idempotency-Key': randomUUID() };
@@ -146,7 +157,7 @@ export class OneBotDispatcher implements ActionDispatcher {
       }
       case 'wechat_get_capabilities': {
         const caps = await native.capabilities();
-        const result: CapabilityResult = { platform: 'wechat', actions: actions.filter(a => !endpoint.policy.actions.deny.includes(a) && (endpoint.policy.actions.send || !a.startsWith('send_') && a !== 'wechat_send_share') && (a !== 'delete_msg' || endpoint.policy.actions.recall) && (!groupActions.includes(a) || endpoint.policy.actions.groupAdmin) && (a !== 'set_friend_add_request' || endpoint.policy.actions.friendRequest)), segments: ['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share', 'location', 'wechat_forward'], unsupported_actions: unsupported, media: { image: caps.mediaKinds.includes('image'), record: caps.mediaKinds.includes('voice'), video: caps.mediaKinds.includes('video'), file: caps.mediaKinds.includes('file'), upload_max_bytes: caps.mediaUploadMaxBytes, send_max_bytes: caps.mediaSendMaxBytes } };
+        const result: CapabilityResult = { platform: 'wechat', actions: actions.filter(a => !endpoint.policy.actions.deny.includes(a) && (endpoint.policy.actions.send || !a.startsWith('send_') && a !== 'wechat_send_share') && (a !== 'delete_msg' || endpoint.policy.actions.recall) && (!groupActions.includes(a) || endpoint.policy.actions.groupAdmin && this.options.config?.().features.groupAdmin !== false) && (a !== 'set_friend_add_request' || endpoint.policy.actions.friendRequest)), segments: ['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share', 'location', 'wechat_forward'], unsupported_actions: unsupported, media: { image: caps.mediaKinds.includes('image'), record: caps.mediaKinds.includes('voice'), video: caps.mediaKinds.includes('video'), file: caps.mediaKinds.includes('file'), upload_max_bytes: caps.mediaUploadMaxBytes, send_max_bytes: caps.mediaSendMaxBytes } };
         return result;
       }
       case 'wechat_get_send_status': return this.inspect(endpoint.id, request.params.idempotency_key);
@@ -190,6 +201,11 @@ export class OneBotDispatcher implements ActionDispatcher {
     const target = group && 'group_id' in p ? p.group_id : 'user_id' in p ? p.user_id : undefined;
     const peer = store.nativePeer(kind, parseOneBotId(target));
     if (!peer) fail('unknown_id', 'Unknown target ID; use a mapped contact or conversation.');
+    if (endpoint.policy.outbound.targetScope === 'replied_only') {
+      const at = store.conversations().find(row => row.native === peer.native)?.last_inbound_at;
+      if (!at || Date.now() - Date.parse(at) > endpoint.policy.outbound.replyWindowSeconds * 1000)
+        fail('target_forbidden', 'This conversation has no inbound message within the reply window.', 1403);
+    }
     const plan = await beforeDeadline(planOutboundParts(normalizeOutgoingMessage(p.message, p.auto_escape), {
       targetKind: kind, threadId: peer.native, unsupportedPolicy: endpoint.policy.unsupportedSegment,
       resolveUserPeer: id => store.nativePeer('user', id)?.native,
@@ -208,6 +224,10 @@ export class OneBotDispatcher implements ActionDispatcher {
       const payload = JSON.stringify(part.request);
       const now = new Date().toISOString();
       const proposed: SendIntentRow = { endpoint_id: endpoint.id, key: `${key}#${index}`, caller_key: key, part_index: index, upstream_key: `${endpoint.id}:${key}#${index}`, payload_hash: createHash('sha256').update(payload).digest('hex'), payload, action: request.action, thread_id: peer.native, state: 'prepared', native_send_id: null, native_job_id: null, message_num: null, server_id: null, error_code: null, failure_detail: null, created_at: now, updated_at: now, expires_at: null };
+      const existing = store.send(endpoint.id, key).find(row => row.key === proposed.key);
+      const rejectedMode = endpoint.policy.rateLimit.onExceed === 'reject';
+      if ((!existing || existing.state === 'prepared' && !this.active.has(`${endpoint.id}:${existing.key}`)) && rejectedMode && this.rateWait(endpoint, peer.native) > 0)
+        fail('rate_limit_exceeded', 'The outbound send rate limit has been reached.', 1403);
       const row = store.beginSend(proposed);
       if (row.payload_hash !== proposed.payload_hash || row.state === 'conflict') fail('idempotency_conflict', 'This key already identifies another message.');
       if (row.state === 'accepted' && row.message_num !== null) { ids.push(row.message_num); continue; }
@@ -215,19 +235,33 @@ export class OneBotDispatcher implements ActionDispatcher {
       let work = this.active.get(activeKey);
       if (!work) {
         const fresh = row.state === 'prepared';
-        store.updateSend(endpoint.id, row.key, { state: 'inflight' });
         work = (async () => {
           let submitted = !fresh;
           try {
+            let queued = false;
+            if (fresh && !rejectedMode) {
+              let wait = this.rateWait(endpoint, peer.native);
+              while (wait > 0) {
+                queued = true;
+                await new Promise(resolve => setTimeout(resolve, Math.min(wait, 50)));
+                const currentEndpoint = this.options.config?.().endpoints.find(item => item.id === endpoint.id) ?? endpoint;
+                wait = this.rateWait(currentEndpoint, peer.native);
+                if (wait > 0 && currentEndpoint.policy.rateLimit.onExceed === 'reject')
+                  fail('rate_limit_exceeded', 'The outbound send rate limit has been reached.', 1403);
+              }
+            }
+            store.updateSend(endpoint.id, row.key, { state: 'inflight' });
+            // A queued send keeps processing after its caller receives the pending response.
+            const sendDeadline = queued ? Date.now() + this.options.sendTimeoutMs : deadline;
             if (fresh) { const account = await native.account(); if (!account.authenticated || account.connection !== 'connected') { store.updateSend(endpoint.id, row.key, { state: 'failed', error_code: 'account_not_ready' }); return; } }
-            const outgoing = fresh ? part.kind === 'text' ? part.request : await this.media.outbound(part.request, peer.native, deadline) : undefined;
-            if (fresh && Date.now() >= deadline) throw new MessageValidationError('media_prepare_timeout', 'Media preparation timed out before sending.', 1500);
+            const outgoing = fresh ? part.kind === 'text' ? part.request : await this.media.outbound(part.request, peer.native, sendDeadline) : undefined;
+            if (fresh && Date.now() >= sendDeadline) throw new MessageValidationError('media_prepare_timeout', 'Media preparation timed out before sending.', 1500);
             submitted = true;
-            let response = fresh ? await this.media.retry(() => native.send(outgoing!, { 'Idempotency-Key': row.upstream_key }), deadline) : row.native_job_id ? await native.job(row.native_job_id) : await native.sendByKey(row.upstream_key);
+            let response = fresh ? await this.media.retry(() => native.send(outgoing!, { 'Idempotency-Key': row.upstream_key }), sendDeadline) : row.native_job_id ? await native.job(row.native_job_id) : await native.sendByKey(row.upstream_key);
             this.record(row, response);
-            while (!['accepted', 'failed', 'cancelled', 'needs_review'].includes(store.send(endpoint.id, key).find(item => item.key === row.key)!.state) && Date.now() < deadline) {
-              await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline - Date.now()))));
-              if (Date.now() >= deadline) break;
+            while (!['accepted', 'failed', 'cancelled', 'needs_review'].includes(store.send(endpoint.id, key).find(item => item.key === row.key)!.state) && Date.now() < sendDeadline) {
+              await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, sendDeadline - Date.now()))));
+              if (Date.now() >= sendDeadline) break;
               response = 'phase' in response ? await native.job(response.id) : await native.sendByKey(row.upstream_key);
               this.record(row, response);
             }
@@ -247,11 +281,23 @@ export class OneBotDispatcher implements ActionDispatcher {
       const current = store.send(endpoint.id, key).find(r => r.key === row.key)!;
       if (current.state === 'accepted' && current.message_num !== null) { ids.push(current.message_num); continue; }
       if (current.state === 'conflict') fail('idempotency_conflict', 'This key already identifies another message.');
-      if (current.state === 'failed' || current.state === 'cancelled') fail(current.error_code ?? 'native_send_failed', 'Upstream could not send this message.', ['account_not_ready', 'account_busy'].includes(current.error_code ?? '') ? 1503 : 1500);
+      if (current.state === 'failed' || current.state === 'cancelled') {
+        if (current.error_code === 'rate_limit_exceeded') fail(current.error_code, 'The outbound send rate limit has been reached.', 1403);
+        fail(current.error_code ?? 'native_send_failed', 'Upstream could not send this message.', ['account_not_ready', 'account_busy'].includes(current.error_code ?? '') ? 1503 : 1500);
+      }
+      if (current.state === 'prepared') throw new PendingSend(key, 'inflight', ids, 'This send is waiting for the rate limit. Query wechat_get_send_status with this key; do not resend.');
       if (!current.native_send_id) store.updateSend(endpoint.id, row.key, { state: 'needs_review' });
       throw new PendingSend(key, current.state === 'needs_review' || !current.native_send_id ? 'needs_review' : 'inflight', ids);
     }
     return { message_id: ids.at(-1)!, wechat_message_ids: ids, ...(plan.droppedSegments.length ? { dropped_segments: plan.droppedSegments } : {}) };
+  }
+  rateWait(endpoint: EndpointConfig, thread: string): number {
+    const limit = endpoint.policy.rateLimit;
+    return this.rateLimiter.take([
+      { key: JSON.stringify([endpoint.id, thread]), perMinute: limit.perConversationPerMinute, burst: limit.burst },
+      { key: JSON.stringify([endpoint.id]), perMinute: limit.globalPerMinute, burst: limit.burst },
+      { key: 'instance', perMinute: this.options.config?.().policy.instanceRateLimitPerMinute ?? 0, burst: limit.burst },
+    ]);
   }
   record(row: SendIntentRow, response: NativeSendResponse): void {
     const { store, binding } = this.options;
@@ -286,8 +332,8 @@ function nativeCode(error: unknown): string | undefined {
 }
 class PendingSend extends MessageValidationError {
   data: SendPendingData;
-  constructor(key: string, state: SendPendingData['state'], ids: number[]) {
-    super(state === 'inflight' ? 'send_pending' : 'send_uncertain', state === 'inflight' ? 'Upstream is still processing this send. Query wechat_get_send_status with this key; do not resend.' : 'The send outcome is unknown. Query wechat_get_send_status and review the result; do not resend.', 1504);
+  constructor(key: string, state: SendPendingData['state'], ids: number[], message?: string) {
+    super(state === 'inflight' ? 'send_pending' : 'send_uncertain', message ?? (state === 'inflight' ? 'Upstream is still processing this send. Query wechat_get_send_status with this key; do not resend.' : 'The send outcome is unknown. Query wechat_get_send_status and review the result; do not resend.'), 1504);
     this.data = { message_id: null, idempotency_key: key, state, wechat_message_ids: ids };
   }
 }

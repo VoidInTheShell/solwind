@@ -447,6 +447,12 @@ export const DEBUG_ACTIONS: ActionDoc[] = [
   },
 ];
 
+// Give every supported wire action a canonical name for runtime action logging.
+for (const name of ['get_private_file_url', 'get_group_file_url', 'can_send_record']) {
+  const base = DEBUG_ACTIONS.find(action => action.aliases.includes(name))!;
+  DEBUG_ACTIONS.push({ ...base, name, aliases: [], returns: name.endsWith('_file_url') ? '{url}' : '{yes}' });
+}
+
 export class UpstreamCallRecorder {
   private readonly als = new AsyncLocalStorage<UpstreamCall[]>();
 

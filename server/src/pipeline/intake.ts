@@ -67,10 +67,13 @@ export class Intake {
           store.setEndpointOutbox(endpoint.id, { ...endpoint.outbox, name: endpoint.name });
           if ((!endpoint.enabled && endpoint.outbox.whileDisabled === 'skip') || !prepared) continue;
           const events = converter.convert(prepared, endpoint);
-          if (event.kind === 'message.committed' && events.length === 0) store.appendEndpointLog({
-            endpoint_id: endpoint.id, at: new Date().toISOString(), kind: 'event', name: 'inbound_filtered', summary: 'policy_filtered',
-            result: 'filtered', detail: null, ms: null, cursor: event.cursor, send_key: null,
-          });
+          if (event.kind === 'message.committed' && ['live', 'catchup', 'local_send'].includes((event as KnownNativeEvent<'message.committed'>).data.origin) && events.length === 0) {
+            if (prepared.message) store.recordFilteredDelivery(endpoint.id, prepared.message.accountId, prepared.message.id, event.cursor);
+            store.appendEndpointLog({
+              endpoint_id: endpoint.id, at: new Date().toISOString(), kind: 'event', name: 'inbound_filtered', summary: 'policy_filtered',
+              result: 'filtered', detail: null, ms: null, cursor: event.cursor, send_key: null,
+            });
+          }
           // prepare/convert may refresh media state, but updated never creates another push.
           if (event.kind !== 'message.updated')
             events.forEach((item, eventIndex) => deliveries.push({ endpointId: endpoint.id, event: item, eventIndex }));

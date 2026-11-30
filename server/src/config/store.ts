@@ -247,7 +247,7 @@ function validateSingleItem(
       throw new ConfigError('invalid_config', 400, `${key} 必须是字符串列表`, { [key]: '必须是字符串数组' });
     }
     const cleaned = (raw as string[])
-      .map((entry) => checkCleanString(entry, key, { maxBytes: 512, allowEmpty: true }).trim())
+      .map((entry) => checkCleanString(entry, key, { maxBytes: 512, allowEmpty: true }).split('#', 1)[0].trim())
       .filter((entry) => entry.length > 0);
     if (item.enum) {
       for (const entry of cleaned) {
