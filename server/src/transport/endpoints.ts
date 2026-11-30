@@ -8,6 +8,7 @@ export interface TransportConfig {
  heartbeatMs?: number; reconnectMs?: number; maxConnections?: number; listen?: boolean; httpEnabled?: boolean;
  enableWebSocket?: boolean; path?: string; role?: string; reverseRole?: string; messageFormat?: string;
  maxPayloadBytes?: number; enforceHost?: boolean; resourceGate?: ResourceGate;
+ contractMode?: boolean; allowQueryToken?: boolean;
 }
 type ConnectionState = { events: boolean; actions: number; alive: boolean; pending: Set<(success: boolean) => void> };
 import http from 'node:http';
@@ -35,7 +36,7 @@ function failure(retcode: number, message: string, request?: unknown) {
 
 // Hash first so timingSafeEqual always compares equal-length buffers, even for
 // malformed credentials. An explicitly supplied header ALWAYS wins over query.
-function authenticated(req: IncomingMessage, url: URL, token: string) {
+function authenticated(req: IncomingMessage, url: URL, token: string, allowQuery = true) {
   if (!token) return true;
   const headers = req.rawHeaders.filter((_, i) => i % 2 === 0)
     .filter(name => name.toLowerCase() === 'authorization');
@@ -46,6 +47,7 @@ function authenticated(req: IncomingMessage, url: URL, token: string) {
     if (!match) return false;
     supplied = match[1];
   } else {
+    if (!allowQuery) return false;
     const values = url.searchParams.getAll('access_token');
     if (values.length !== 1) return false;
     supplied = values[0];
@@ -83,7 +85,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
     path = '/', role = 'Universal', reverseRole = 'Universal', messageFormat = 'array',
     maxPayloadBytes = MAX_PAYLOAD, enforceHost = false, resourceGate,
   } = config;
-  const payloadLimit = Math.max(1024, Math.min(MAX_PAYLOAD, maxPayloadBytes));
+  const payloadLimit = config.contractMode ? maxPayloadBytes : Math.max(1024, Math.min(MAX_PAYLOAD, maxPayloadBytes));
   const basePath = path === '/' ? '' : path;
   const relativePath = (pathname: string) => !basePath ? pathname
     : pathname === basePath || pathname === `${basePath}/` ? '/'
@@ -111,8 +113,8 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
   };
   const connections = new Map<WebSocket, ConnectionState>();
   const tcpSockets = new Set<Socket>();
-  const inboundLimit = Math.max(1, Math.min(32, maxConnections));
-  const reconnectDelay = Math.max(10, Math.min(30000, reconnectMs));
+  const inboundLimit = config.contractMode ? maxConnections : Math.max(1, Math.min(32, maxConnections));
+  const reconnectDelay = config.contractMode ? reconnectMs : Math.max(10, Math.min(30000, reconnectMs));
   let inboundCount = 0;
   let activeActions = 0;
   let activeHttpRequests = 0;
@@ -272,7 +274,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
         });
         return;
       }
-      if (!authenticated(req, url, accessToken)) {
+      if (!authenticated(req, url, accessToken, config.allowQueryToken)) {
         req.resume();
         respond(res, 401, failure(1401, 'Unauthorized'));
         return;
@@ -359,7 +361,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
       if (!safeRequestTarget(req, url)) { rejectUpgrade(socket, 400, 'Bad Request'); return; }
       if (!enableWebSocket || !match || (role !== 'Universal' && match[1])) { rejectUpgrade(socket, 404, 'Not Found'); return; }
       if (!localHostAllowed(req)) { rejectUpgrade(socket, 403, 'Forbidden'); return; }
-      if (!authenticated(req, url, accessToken)) { rejectUpgrade(socket, 401, 'Unauthorized'); return; }
+      if (!authenticated(req, url, accessToken, config.allowQueryToken)) { rejectUpgrade(socket, 401, 'Unauthorized'); return; }
       if (!originAllowed(req)) { rejectUpgrade(socket, 403, 'Forbidden'); return; }
       if (stopped || inboundCount >= inboundLimit) { rejectUpgrade(socket, 503, 'Busy'); return; }
       wss.handleUpgrade(req, socket, head, ws => {
@@ -419,7 +421,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
     throw error;
   }
   server.on('error', () => report('transport_server_error'));
-  heartbeatTimer = setInterval(() => {
+  if (!config.contractMode || heartbeatMs > 0) heartbeatTimer = setInterval(() => {
     let heartbeat;
     for (const [ws, state] of connections) {
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -433,7 +435,7 @@ export async function startTransports({ config, dispatch, selfId, status, log = 
       }
     }
   }, Math.max(1, heartbeatMs));
-  heartbeatTimer.unref();
+  heartbeatTimer?.unref();
   connectReverse();
 
   return {

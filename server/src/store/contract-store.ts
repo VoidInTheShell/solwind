@@ -1203,6 +1203,7 @@ export class ContractStore implements StorePort, PanelStorePort {
    * Persists a POST claim as 'unknown' before network IO and returns state='claimed'
    * to the winning caller. Any repeat call (including after crash/restart) returns the
    * stored row ('unknown' | 'accepted' | 'failed') without claiming again.
+   * Only 'not_sent' (proved failure before any request bytes) may be reclaimed.
    */
   claimPost(endpointId: string, eventId: number, hash: string): EventPostAttemptRow {
     const ep = endpointId;
@@ -1216,7 +1217,8 @@ export class ContractStore implements StorePort, PanelStorePort {
         FROM event_post_attempts
         WHERE endpoint_id = ? AND event_id = ?
       `).get(ep, id);
-      if (existing) return mapPostAttemptRow(existing);
+      if (existing && (existing.state !== 'not_sent' || existing.payload_hash !== payloadHash))
+        return mapPostAttemptRow(existing);
 
       const claimedAt = this.#nowIso();
       this.#ensureEndpoint(db, ep, claimedAt);
@@ -1226,6 +1228,8 @@ export class ContractStore implements StorePort, PanelStorePort {
       db.prepare(`
         INSERT INTO event_post_attempts (endpoint_id, event_id, payload_hash, state, claimed_at, settled_at)
         VALUES (?, ?, ?, 'unknown', ?, NULL)
+        ON CONFLICT(endpoint_id, event_id) DO UPDATE SET state = 'unknown',
+          claimed_at = excluded.claimed_at, settled_at = NULL
       `).run(ep, id, payloadHash, claimedAt);
 
       return {

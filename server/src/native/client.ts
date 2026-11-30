@@ -102,6 +102,23 @@ export class NativeClient {
   #maxResponseBytes: number;
   #streamIdleMs: number;
 
+  /** Shared single-attempt transport for the contract adapter, beside prototype helpers. */
+  async resource(path: string, options: { method?: string; body?: unknown; headers?: Record<string, string>; binary?: boolean; form?: FormData } = {}, signal?: AbortSignal): Promise<unknown> {
+    const scope = scopeFor(signal);
+    scope.deadline(this.#timeoutMs);
+    try {
+      const response = await this.#response(path === '/status' ? 'v1/status' : path === '' ? this.#root.slice(0, -1) : this.#root + path.replace(/^\//, ''), {
+        method: options.method ?? 'GET',
+        headers: { ...options.headers, ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        body: options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
+      }, scope);
+      if (options.binary) return new Uint8Array(await response.arrayBuffer());
+      const text = await this.#read(response, scope);
+      return response.status === 204 ? undefined : JSON.parse(text);
+    } catch (error) { throw scope.error(error); }
+    finally { scope.close(); }
+  }
+
   constructor({ url, token, accountId, timeoutMs = 10000, maxResponseBytes = 8 * 1024 * 1024, streamIdleMs = 45000 }: { url: string; token: string; accountId: string; timeoutMs?: number; maxResponseBytes?: number; streamIdleMs?: number }) {
     this.#base = baseURL(url);
     if (!string(token) || CONTROL.test(token) || /[^\x20-\xff]/.test(token) || token.trim() !== token) invalid();
@@ -288,7 +305,7 @@ export class NativeClient {
     return this.#request(`${this.#root}consumers/onebot-v11/ack`, signal, { cursor: cursor(after) });
   }
 
-  async *watch(after = '0', signal?: AbortSignal) {
+  async *watch(after = '0', signal?: AbortSignal, connected?: () => void) {
     cursor(after);
     const scope = scopeFor(signal);
     let reader;
@@ -339,6 +356,7 @@ export class NativeClient {
         invalid('invalid_response');
       }
       scope.clear();
+      connected?.();
       reader = response.body.getReader();
       while (true) {
         scope.check();

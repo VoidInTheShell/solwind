@@ -57,4 +57,8 @@ mock 的展示 DTO 尽量保持；必须变化的有 daemon 不可用时 account
    - 面板 API 增加 `POST /api/client/skip-to-latest`（游标过期后的恢复入口）和 `POST /api/sends/:id/cancel`；删除 logout、删除端点请求体里的 `confirm: true`，确认只在前端两步完成。
    - `get_record` 的 `out_format` 可省略，默认用 `media.voice.transcodeFormat`。
    - 面板 DTO 与配置键的命名差异（http-server ↔ httpServer、API ↔ Api、denylist ↔ blocklist）在面板边界显式映射，见 `panel-api.ts`。
-9. **问题 5、6** 由 A2 / B2 实现前读上游源码核实，结论报协调器后补进本文件；**问题 7** 由 B1 与 D1 共同定 wire 细节；**问题 8** 由 D 线在各插件仓库核实；**问题 9** 按边界规范化处理，不新增拒绝条件。
+9. **问题 5（A2 核实，2026-11-30）**：
+   - `message.committed` 的 `origin` 除 `live` 外还有 `catchup`（断线期间积压，可能是新消息）和 `local_send`（本机发出）；三者都照常转换，不按 origin 丢弃。
+   - `group.updated` 只带刷新提示，没有成员增减明细，不据此生成入群/退群 notice。
+   - 好友申请有事件 `friend_request.updated`（已加入 `NativeEventDataMap`），不需要轮询；P3 在 intake 的已知事件表和转换器里接入。
+   **问题 6** 由 B2 实现前核实，结论报协调器后补进本文件；**问题 7** 由 B1 与 D1 共同定 wire 细节；**问题 8** 由 D 线在各插件仓库核实；**问题 9** 按边界规范化处理，不新增拒绝条件。

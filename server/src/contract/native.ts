@@ -50,6 +50,9 @@ export interface NativeEventDataMap {
   'operation.updated': { id: string; kind: string; state: string; [key: string]: unknown };
   'account.connection': { state: string; source?: string; serviceCode?: number | null; authentication?: string; [key: string]: unknown };
   'account.updated': { accountId?: string; authentication?: string; [key: string]: unknown };
+  /** v3.2.1 contact_requests.rs: emitted on remote sync, contact-sync attention changes and mutations.
+   * Read contact-requests/{id} for the current version; list on startup to reconcile. */
+  'friend_request.updated': { requestId: string; source?: string; [key: string]: unknown };
 }
 export type NativeEventKind = keyof NativeEventDataMap;
 export type KnownNativeEvent<K extends NativeEventKind = NativeEventKind> = K extends NativeEventKind

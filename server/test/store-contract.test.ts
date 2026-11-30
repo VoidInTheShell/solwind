@@ -201,6 +201,20 @@ test('contract POST claims persist unknown before IO and repeats always return s
   assert.equal(store.claimPost('fixture_b', 100, 'fixture_hash').state, 'failed');
 });
 
+test('contract only reclaims not_sent POST claims with unchanged payload, including across restart', t => {
+  const { open } = fixture(t); let store = open();
+  store.acceptEvent('fixture_consumer', event('1'), [delivery()]);
+  const id = store.pending('fixture_a', 10)[0].id;
+  assert.equal(store.claimPost('fixture_a', id, 'fixture_hash').state, 'claimed');
+  store.settlePost('fixture_a', id, 'not_sent');
+  store.close(); store = open();
+  assert.equal(store.claimPost('fixture_a', id, 'changed_hash').state, 'not_sent');
+  assert.equal(store.claimPost('fixture_a', id, 'fixture_hash').state, 'claimed');
+  assert.equal(store.claimPost('fixture_a', id, 'fixture_hash').state, 'unknown');
+  store.settlePost('fixture_a', id, 'accepted');
+  assert.equal(store.claimPost('fixture_a', id, 'fixture_hash').state, 'accepted');
+});
+
 test('contract purge honors message TTL and retains all unfinished sends and POST claims', t => {
   const { open, sql } = fixture(t); const store = open({ messageRetentionDays: 1 });
   const mapped = store.message(binding.accountId, 'fixture_message');
