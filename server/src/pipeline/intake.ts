@@ -6,7 +6,7 @@ import type { Account } from '../contract/panel-api.ts';
 import type { ContractStore } from '../store/contract-store.ts';
 
 const kinds = new Set(['message.committed', 'message.updated', 'message.recalled', 'thread.updated', 'group.updated',
-  'contact.updated', 'send.updated', 'job.updated', 'media.ready', 'operation.updated', 'account.connection', 'account.updated']);
+  'contact.updated', 'friend_request.updated', 'send.updated', 'job.updated', 'media.ready', 'operation.updated', 'account.connection', 'account.updated']);
 export type IntakeLogDetail = { from: string; to: string } | { cursor: string; code: string } | { code: string; attempt: number };
 const errorCode = (error: unknown) => {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;

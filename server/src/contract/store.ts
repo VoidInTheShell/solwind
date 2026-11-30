@@ -45,6 +45,8 @@ export interface StorePort {
   nativePeer(kind: PeerKind, num: number): IdMapRow | undefined;
   message(accountId: string, native: string, details?: { serverId?: string | null; threadId?: string }): MessageMapRow;
   nativeMessage(num: number): MessageMapRow | undefined;
+  /** Non-allocating lookup by native message id, or by thread + serverId (e.g. recall events). */
+  findMessage(accountId: string, query: { native: string } | { threadId: string; serverId: string }): MessageMapRow | undefined;
   cursor(consumer: string): CursorRow;
   acceptEvent(consumer: string, event: NativeEvent, deliveries: InboundDelivery[]): void;
   markAcked(consumer: string, cursor: string): void;

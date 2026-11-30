@@ -10,6 +10,7 @@ export function memoryStore() {
     peer(kind, native) { let row = peers.find(r => r.kind === kind && r.native === native); if (!row) { row = { kind, native, num: peers.length + 1000000000, first_seen: '' }; peers.push(row); } return row; },
     nativePeer: (kind, num) => peers.find(r => r.kind === kind && r.num === num),
     message(account_id, native, details) { let row = messages.find(r => r.native === native && r.account_id === account_id); if (!row) { row = { account_id, native, num: messages.length + 1, server_id: details?.serverId ?? null, thread_id: details?.threadId ?? '', first_seen: '', expires_at: '' }; messages.push(row); } return row; },
+    findMessage: (account, query) => messages.find(r => r.account_id === account && ('native' in query ? r.native === query.native : r.thread_id === query.threadId && r.server_id === query.serverId)),
     nativeMessage: num => messages.find(r => r.num === num),
     beginSend(intent) { const old = sends.find(r => r.endpoint_id === intent.endpoint_id && r.key === intent.key); if (old) return old; sends.push({ ...intent }); return sends.at(-1)!; },
     send: (endpoint, key) => sends.filter(r => r.endpoint_id === endpoint && r.caller_key === key),

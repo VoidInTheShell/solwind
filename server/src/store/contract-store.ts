@@ -768,6 +768,15 @@ export class ContractStore implements StorePort, PanelStorePort {
     return row ? mapMessageRow(row) : undefined;
   }
 
+  findMessage(accountId: string, query: { native: string } | { threadId: string; serverId: string }): MessageMapRow | undefined {
+    const db = this.#dbOrThrow();
+    const columns = 'SELECT account_id, native, num, server_id, thread_id, first_seen, expires_at FROM message_map';
+    const row = 'native' in query
+      ? db.prepare(`${columns} WHERE account_id = ? AND native = ?`).get(accountId, query.native)
+      : db.prepare(`${columns} WHERE account_id = ? AND thread_id = ? AND server_id = ?`).get(accountId, query.threadId, query.serverId);
+    return row ? mapMessageRow(row) : undefined;
+  }
+
   purgeExpired(now?: Date | number | string): PurgeResult {
     this.#dbOrThrow();
     const nowIso = now === undefined ? this.#nowIso() : toIsoTimestamp(now);

@@ -317,7 +317,7 @@ export const DEBUG_ACTIONS: ActionDoc[] = [
     note: '需 admin scope 且端点策略开启',
     upstream: 'PATCH /v1/accounts/{a}/groups/{id}',
     phase: 'P3',
-    implemented: false,
+    implemented: true,
     params: [
       { name: 'group_id', type: 'number', required: true, role: 'group_id' },
       { name: 'group_name', type: 'string', required: true },
@@ -333,7 +333,7 @@ export const DEBUG_ACTIONS: ActionDoc[] = [
     support: 'full',
     upstream: 'DELETE /v1/accounts/{a}/groups/{room}/members',
     phase: 'P3',
-    implemented: false,
+    implemented: true,
     params: [
       { name: 'group_id', type: 'number', required: true, role: 'group_id' },
       { name: 'user_id', type: 'number', required: true, role: 'member_id' },
@@ -349,7 +349,7 @@ export const DEBUG_ACTIONS: ActionDoc[] = [
     support: 'full',
     upstream: 'POST /v1/accounts/{a}/groups/{id}/leave',
     phase: 'P3',
-    implemented: false,
+    implemented: true,
     params: [{ name: 'group_id', type: 'number', required: true, role: 'group_id' }],
   },
   {
@@ -362,7 +362,7 @@ export const DEBUG_ACTIONS: ActionDoc[] = [
     note: 'user_id 不是自己就失败',
     upstream: 'PUT /v1/accounts/{a}/groups/{id}/my-name',
     phase: 'P3',
-    implemented: false,
+    implemented: true,
     params: [
       { name: 'group_id', type: 'number', required: true, role: 'group_id' },
       { name: 'user_id', type: 'number', required: true, role: 'member_id' },
@@ -378,7 +378,7 @@ export const DEBUG_ACTIONS: ActionDoc[] = [
     support: 'partial',
     upstream: 'POST /v1/accounts/{a}/contact-requests/{id}/accept',
     phase: 'P3',
-    implemented: false,
+    implemented: true,
     params: [
       { name: 'flag', type: 'string', required: true },
       { name: 'approve', type: 'boolean', required: false, default: true },

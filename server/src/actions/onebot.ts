@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { NativePort, NativeSendResponse } from '../contract/native.ts';
+import type { NativePort, NativeSendResponse, NativeOperation } from '../contract/native.ts';
 import type { StorePort, StoreBinding, InvocationIdentity, ActionDispatcher, SendIntentRow } from '../contract/store.ts';
 import type { EndpointConfig } from '../contract/config.ts';
 import type { ActionRequest, ActionResponse, ActionName, CapabilityResult, SendPendingData, SendStatusResult } from '../contract/onebot.ts';
@@ -7,16 +7,18 @@ import { normalizeOutgoingMessage, planOutboundParts, parseOneBotId, MessageVali
 import { Resources, allPages } from './resources.ts';
 import { MediaService } from '../media/service.ts';
 import type { NativeGroupMember } from '../contract/native.ts';
+import { parseFriendRequestFlag } from '../message/friend-request.ts';
 import { TextEventConverter } from '../inbound/converter.ts';
 
-const actions: ActionName[] = ['get_friend_list', 'get_stranger_info', 'get_group_list', 'get_group_info', 'get_group_member_list', 'get_group_member_info', 'delete_msg', 'get_image', 'get_record', 'get_file', 'get_group_file_url', 'get_private_file_url', 'can_send_image', 'can_send_record', 'get_group_msg_history', 'get_friend_msg_history', 'wechat_send_share', 'get_login_info', 'get_status', 'get_version_info', 'send_private_msg', 'send_group_msg', 'send_msg', 'get_msg', 'wechat_resolve_id', 'wechat_get_send_status', 'wechat_get_capabilities'];
+const groupActions: ActionName[] = ['set_group_name', 'set_group_leave', 'set_group_kick', 'set_group_card'];
+const actions: ActionName[] = [...groupActions, 'set_friend_add_request', 'get_friend_list', 'get_stranger_info', 'get_group_list', 'get_group_info', 'get_group_member_list', 'get_group_member_info', 'delete_msg', 'get_image', 'get_record', 'get_file', 'get_group_file_url', 'get_private_file_url', 'can_send_image', 'can_send_record', 'get_group_msg_history', 'get_friend_msg_history', 'wechat_send_share', 'get_login_info', 'get_status', 'get_version_info', 'send_private_msg', 'send_group_msg', 'send_msg', 'get_msg', 'wechat_resolve_id', 'wechat_get_send_status', 'wechat_get_capabilities'];
 const unsupported = ['set_group_ban', 'set_group_whole_ban', 'set_group_admin', 'send_group_forward_msg', 'send_private_forward_msg', 'send_poke'];
 function fail(wording: string, message: string, retcode: 1400 | 1403 | 1404 | 1500 | 1503 | 1504 = 1400): never { throw new MessageValidationError(wording, message, retcode); }
 export interface DispatcherOptions {
   native: NativePort; store: StorePort; binding: StoreBinding;
   endpoint: (id: string) => EndpointConfig; panelEndpoint: EndpointConfig;
   media?: MediaService;
-  sendTimeoutMs: number; version?: string;
+  sendTimeoutMs: number; requestTimeoutMs?: number; version?: string;
 }
 export class OneBotDispatcher implements ActionDispatcher {
   readonly converter: TextEventConverter;
@@ -39,6 +41,29 @@ export class OneBotDispatcher implements ActionDispatcher {
   async execute(request: ActionRequest, endpoint: EndpointConfig): Promise<unknown> {
     const { native, store, binding } = this.options;
     switch (request.action) {
+      case 'set_group_name': case 'set_group_leave': case 'set_group_kick': case 'set_group_card': {
+        if (!endpoint.policy.actions.groupAdmin) fail('action_forbidden', 'Group administration is disabled for this endpoint.', 1403);
+        const group = this.resources.peer('group', request.params.group_id);
+        const headers = { 'Idempotency-Key': randomUUID() };
+        if (request.action === 'set_group_leave' && request.params.is_dismiss) fail('unsupported_action', 'WeChat can leave a group but cannot dissolve it through this action.', 1404);
+        if (request.action === 'set_group_kick' && request.params.reject_add_request) fail('unsupported_action', 'WeChat cannot prevent a removed member from rejoining.', 1404);
+        if (request.action === 'set_group_card' && request.params.user_id !== undefined && this.resources.peer('user', request.params.user_id) !== binding.ownUsername)
+          fail('own_card_only', 'Only your own group card can be changed.', 1403);
+        return this.mutation(() => {
+          switch (request.action) {
+            case 'set_group_name': return native.renameGroup(group, { name: request.params.group_name }, headers);
+            case 'set_group_leave': return native.leaveGroup(group, headers);
+            case 'set_group_kick': return native.removeGroupMembers(group, { members: [this.resources.peer('user', request.params.user_id)] }, headers);
+            case 'set_group_card': return native.setMyGroupName(group, { displayName: request.params.card ?? '' }, headers);
+          }
+        });
+      }
+      case 'set_friend_add_request': {
+        if (!endpoint.policy.actions.friendRequest) fail('action_forbidden', 'Friend request approval is disabled for this endpoint.', 1403);
+        if (request.params.approve === false) fail('unsupported_action', 'WeChat supports approving friend requests only; rejection is unavailable.', 1404);
+        const flag = parseFriendRequestFlag(request.params.flag);
+        return this.mutation(() => native.acceptContactRequest(flag.id, { expectedVersion: flag.version }, { 'Idempotency-Key': randomUUID() }));
+      }
       case 'get_friend_list': return this.resources.friends();
       case 'get_stranger_info': return this.resources.friend(await native.contact(this.resources.peer('user', request.params.user_id)));
       case 'get_group_list': return this.resources.groups();
@@ -121,12 +146,38 @@ export class OneBotDispatcher implements ActionDispatcher {
       }
       case 'wechat_get_capabilities': {
         const caps = await native.capabilities();
-        const result: CapabilityResult = { platform: 'wechat', actions: actions.filter(a => !endpoint.policy.actions.deny.includes(a) && (endpoint.policy.actions.send || !a.startsWith('send_') && a !== 'wechat_send_share') && (a !== 'delete_msg' || endpoint.policy.actions.recall)), segments: ['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share', 'location', 'wechat_forward'], unsupported_actions: unsupported, media: { image: caps.mediaKinds.includes('image'), record: caps.mediaKinds.includes('voice'), video: caps.mediaKinds.includes('video'), file: caps.mediaKinds.includes('file'), upload_max_bytes: caps.mediaUploadMaxBytes, send_max_bytes: caps.mediaSendMaxBytes } };
+        const result: CapabilityResult = { platform: 'wechat', actions: actions.filter(a => !endpoint.policy.actions.deny.includes(a) && (endpoint.policy.actions.send || !a.startsWith('send_') && a !== 'wechat_send_share') && (a !== 'delete_msg' || endpoint.policy.actions.recall) && (!groupActions.includes(a) || endpoint.policy.actions.groupAdmin) && (a !== 'set_friend_add_request' || endpoint.policy.actions.friendRequest)), segments: ['text', 'at', 'reply', 'image', 'record', 'video', 'file', 'share', 'location', 'wechat_forward'], unsupported_actions: unsupported, media: { image: caps.mediaKinds.includes('image'), record: caps.mediaKinds.includes('voice'), video: caps.mediaKinds.includes('video'), file: caps.mediaKinds.includes('file'), upload_max_bytes: caps.mediaUploadMaxBytes, send_max_bytes: caps.mediaSendMaxBytes } };
         return result;
       }
       case 'wechat_get_send_status': return this.inspect(endpoint.id, request.params.idempotency_key);
       case 'send_private_msg': case 'send_group_msg': case 'send_msg': return this.send(request, endpoint);
       default: return fail('unsupported_action', 'WeChat does not support this action in this gateway.', 1404);
+    }
+  }
+  /** Submit once, then only read the operation; timeout never authorizes resubmission. */
+  async mutation(submit: () => Promise<NativeOperation>): Promise<null> {
+    const deadline = Date.now() + (this.options.requestTimeoutMs ?? this.options.sendTimeoutMs);
+    const pending = () => new MessageValidationError('operation_pending', 'Upstream has not confirmed the operation. It may still finish; do not retry this action.', 1504);
+    const bounded = async <T>(work: Promise<T>): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(pending()), Math.max(0, deadline - Date.now())); })]); }
+      finally { clearTimeout(timer); }
+    };
+    try {
+      let operation = await bounded(submit());
+      while (true) {
+        if (['completed', 'succeeded'].includes(operation.state)) return null;
+        if (['failed', 'cancelled', 'expired', 'rejected', 'needs_login', 'needs_review'].includes(operation.state))
+          fail('operation_failed', 'Upstream could not complete the operation.', 1500);
+        if (Date.now() >= deadline) throw pending();
+        await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(0, deadline - Date.now()))));
+        if (Date.now() >= deadline) throw pending();
+        operation = await bounded(this.options.native.operation(operation.id));
+      }
+    } catch (error) {
+      if (error instanceof MessageValidationError) throw error;
+      if (nativeStatus(error) === 403) fail('action_forbidden', 'The upstream token requires admin scope for this action.', 1403);
+      fail(nativeCode(error) ?? 'operation_uncertain', 'Upstream did not confirm the operation. Check the current state before retrying.', 1500);
     }
   }
   async send(request: Extract<ActionRequest, { action: 'send_msg' | 'send_group_msg' | 'send_private_msg' }>, endpoint: EndpointConfig): Promise<unknown> {

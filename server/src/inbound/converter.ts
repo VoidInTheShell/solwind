@@ -1,19 +1,26 @@
-import type { NativePort, KnownNativeEvent, NativeMessage, NativeMessagePage } from '../contract/native.ts';
-import type { StorePort, EventConverter, PreparedInbound, StoreBinding } from '../contract/store.ts';
+import type { NativePort, KnownNativeEvent, NativeMessage, NativeMessagePage, NativeContactRequest } from '../contract/native.ts';
+import type { StorePort, EventConverter, PreparedInbound, StoreBinding, MessageMapRow } from '../contract/store.ts';
 import type { EndpointConfig } from '../contract/config.ts';
 import type { MessageEvent, MessageInfo, OneBotEvent } from '../contract/onebot.ts';
 import { buildSender, classifyConversation, convertInboundMessageSegments, formatMessageContent, isGroupThreadId, isMentioningSelf, isSystemPromptMessage, isSkippedSystemMessage } from '../message/index.ts';
 
+import { friendRequestFlag } from '../message/friend-request.ts';
 import type { MediaService } from '../media/service.ts';
 import type { MessageSegment } from '../contract/onebot.ts';
 
-interface PreparedText extends PreparedInbound { quotedMessage?: NativeMessage; mediaSegments?: MessageSegment[] }
+interface PreparedText extends PreparedInbound { friendRequest?: NativeContactRequest; recalled?: MessageMapRow; quotedMessage?: NativeMessage; mediaSegments?: MessageSegment[] }
 
 export class TextEventConverter implements EventConverter {
   readonly native: NativePort; readonly store: StorePort; readonly binding: StoreBinding;
   readonly media?: MediaService;
   constructor(native: NativePort, store: StorePort, binding: StoreBinding, media?: MediaService) { this.media = media; this.native = native; this.store = store; this.binding = binding; }
   async prepare(event: KnownNativeEvent): Promise<PreparedText> {
+    if (event.kind === 'friend_request.updated') return { event, friendRequest: await this.native.contactRequest(event.data.requestId) };
+    if (event.kind === 'message.recalled') {
+      const recalled = this.store.findMessage(this.binding.accountId, event.data.messageId ? { native: event.data.messageId } : { threadId: event.data.threadId, serverId: event.data.serverId });
+      if (!recalled) return { event };
+      return { event, recalled, message: await this.native.message(recalled.native) };
+    }
     if (event.kind !== 'message.committed' && event.kind !== 'message.updated') return { event };
     return this.prepareMessage(await this.native.message(event.data.messageId), event);
   }
@@ -65,6 +72,26 @@ export class TextEventConverter implements EventConverter {
   }
   convert(prepared: PreparedText, endpoint: EndpointConfig): OneBotEvent[] {
     const { event, message: m } = prepared;
+    if (event.kind === 'friend_request.updated') {
+      const request = prepared.friendRequest, policy = endpoint.policy.inbound;
+      if (!request || request.direction !== 'incoming' || !request.actionable || !policy.privateEnabled || policy.userBlocklist.includes(request.peerId)) return [];
+      return [{ time: Math.floor(Date.parse(event.createdAt) / 1000), self_id: this.store.peer('user', this.binding.ownUsername).num,
+        post_type: 'request', request_type: 'friend', user_id: this.store.peer('user', request.peerId).num,
+        comment: request.message, flag: friendRequestFlag(request.id, request.version), wechat: { platform: 'wechat', user: request.peerId } }];
+    }
+    if (event.kind === 'message.recalled') {
+      if (!prepared.recalled || !m) return [];
+      const group = isGroupThreadId(m.threadId), policy = endpoint.policy.inbound;
+      const sender = m.senderId ?? (m.direction === 'outgoing' ? this.binding.ownUsername : m.threadId);
+      if (policy.userBlocklist.includes(sender)) return [];
+      if (group ? policy.groupMode === 'none' || policy.groupMode === 'allowlist' && !policy.groupAllowlist.includes(m.threadId) || policy.groupMode === 'blocklist' && policy.groupBlocklist.includes(m.threadId) : !policy.privateEnabled) return [];
+      const base = { time: Math.floor(Date.parse(event.createdAt) / 1000), self_id: this.store.peer('user', this.binding.ownUsername).num,
+        post_type: 'notice' as const, user_id: this.store.peer('user', sender).num, message_id: prepared.recalled.num,
+        wechat: { platform: 'wechat' as const, user: sender, thread_id: m.threadId, message_id: m.id, server_id: event.data.serverId } };
+      const operator = typeof event.data.operatorId === 'string' && event.data.operatorId ? event.data.operatorId : sender;
+      return group ? [{ ...base, notice_type: 'group_recall', group_id: this.store.peer('group', m.threadId).num, operator_id: this.store.peer('user', operator).num }]
+        : [{ ...base, notice_type: 'friend_recall' }];
+    }
     if (event.kind !== 'message.committed' || event.data.origin !== 'live' || !m) return [];
     const outgoing = m.direction === 'outgoing';
     if (m.direction !== 'incoming' && !outgoing || outgoing && !endpoint.reportSelfMessage) return [];

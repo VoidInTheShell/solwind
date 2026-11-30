@@ -373,3 +373,16 @@ test('contract simultaneous stale-lock recoverers yield exactly one owner', t =>
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).sort(), ['owned', 'store_locked']);
 });
+
+test('contract findMessage looks up without allocating', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'find-message-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new ContractStore({ path: join(dir, 'store.sqlite') });
+  t.after(() => store.close());
+  assert.equal(store.findMessage('fixture_account', { native: 'fixture_missing' }), undefined);
+  const row = store.transaction(() => store.message('fixture_account', 'fixture_message', { serverId: '9007199254740993', threadId: 'fixture_room@chatroom' }));
+  assert.equal(store.findMessage('fixture_account', { native: 'fixture_message' })?.num, row.num);
+  assert.equal(store.findMessage('fixture_account', { threadId: 'fixture_room@chatroom', serverId: '9007199254740993' })?.num, row.num);
+  assert.equal(store.findMessage('fixture_account', { threadId: 'fixture_room@chatroom', serverId: '1' }), undefined);
+  assert.equal(store.nativeMessage(row.num + 1), undefined);
+});
