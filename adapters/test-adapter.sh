@@ -17,9 +17,8 @@ python="$venv/bin/python"
 cd "$framework"
 # Running here preserves upstream tool.uv overrides (notably Hermes Pillow).
 uv pip install --python "$python" -e . pytest==9.1.1 pytest-asyncio==1.4.0
-# Exercise the standalone pin first, then test the current solwind client.
+# Only index dependencies: the client ships inside the plugin.
 uv pip install --python "$python" -r "$root/adapters/$name/$plugin/requirements.txt"
-uv pip install --python "$python" "$root/clients/python"
 mkdir -p "$destination"
 cp -R "$root/adapters/$name/$plugin/." "$destination/"
 export HERMES_HOME="$venv/hermes-home"

@@ -29,8 +29,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python }}
+      - name: Verify committed client copies
+        run: |
+          python adapters/sync-client.py
+          git diff --exit-code -- adapters
+          test -z "$(git ls-files --others --exclude-standard adapters)"
       - run: python -m pip install uv==0.13.10
-      - name: Install framework, standalone requirements and local client; test fake gateways
+      - name: Install framework and index dependencies; test bundled client against fake gateways
         env:
           ADAPTER_PYTHON: ${{ inputs.python }}
         run: bash adapters/test-adapter.sh '${{ inputs.adapter }}' "$GITHUB_WORKSPACE/framework" "$RUNNER_TEMP/adapter-venv"
