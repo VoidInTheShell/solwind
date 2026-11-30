@@ -116,6 +116,8 @@ function defaultItemValue(item: ConfigItem, displayDataDir: string): unknown {
   if (item.key === 'manager.bootstrapTokenFile') return `${displayDataDir.replace(/\/$/, '')}/bootstrap-token`;
   if (item.key === 'upstream.accountId') return 'default';
   if (item.key === 'upstream.managed.executable') return '/usr/local/bin/wx';
+  // Schema shows 内置 for display; the runtime needs an executable name (ffmpeg is on PATH in the images).
+  if (item.key === 'media.voice.ffmpegPath') return 'ffmpeg';
   if (item.key === 'media.proxy.publicBaseUrl') return '';
   if (item.default !== undefined) return structuredClone(item.default);
   if (item.type === 'bool') return false;
@@ -525,7 +527,7 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
       },
       voice: {
         transcodeFormat: globalFlat['media.voice.transcodeFormat'],
-        ffmpegPath: globalFlat['media.voice.ffmpegPath'],
+        ffmpegPath: globalFlat['media.voice.ffmpegPath'] === '内置' ? 'ffmpeg' : globalFlat['media.voice.ffmpegPath'],
       },
       fileUri: {
         allowedDirs: [...globalFlat['media.fileUri.allowedDirs']],

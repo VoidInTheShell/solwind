@@ -1205,10 +1205,10 @@ export const CONFIG: ConfigItem[] = [
   "scope": "global",
   "type": "path",
   "default": "./data",
-  "apply": "restart",
+  "apply": "readonly",
   "secret": false,
   "required": true,
-  "why": "solwind 数据库、媒体缓存、管理状态的根；必须持久卷。",
+  "why": "由部署决定（容器环境变量 SOLWIND_DATA_DIR，默认 /data），面板只读显示实际路径；搬家请停机拷贝整个数据目录。",
   "phase": "P1"
  },
  {
@@ -1259,10 +1259,10 @@ export const CONFIG: ConfigItem[] = [
   "scope": "global",
   "type": "bool",
   "default": false,
-  "apply": "hot",
+  "apply": "readonly",
   "secret": false,
   "required": false,
-  "why": "默认关闭：有效期内可以重复打开。很多后端会先 HEAD 再 GET、下载失败会重试，一次性链接会让这些请求失败。",
+  "why": "固定关闭，不可配置（契约签收决定 6）：链接在有效期内可重复打开。很多后端会先 HEAD 再 GET、下载失败会重试，一次性链接会让这些请求失败。",
   "phase": "P1"
  },
  {
@@ -1394,10 +1394,10 @@ export const CONFIG: ConfigItem[] = [
    "name"
   ],
   "default": "link",
-  "apply": "hot",
+  "apply": "readonly",
   "secret": false,
   "required": false,
-  "why": "和 url 相同的链接：MaiBot 等适配器会先读 file，再读 url，填链接后第一步就能取到。只填文件名：更接近 NapCat 的原始格式，后端要读 url 或调用 get_image 才能拿到图片。get_image 每次都返回新的链接，不受有效期影响。",
+  "why": "固定为链接，不可配置（契约签收决定 6）：file 与 url 填同一个链接，MaiBot 等适配器先读 file 就能取到图片；get_image 每次返回新链接。",
   "phase": "P1"
  },
  {
@@ -1484,10 +1484,10 @@ export const CONFIG: ConfigItem[] = [
   "scope": "global",
   "type": "bool",
   "default": false,
-  "apply": "hot",
+  "apply": "readonly",
   "secret": false,
   "required": false,
-  "why": "游标过期后的唯一恢复路径，需要显式操作并记录跳过区间；作为动作按钮而非常驻配置。",
+  "why": "不是常驻配置：游标过期时在“微信客户端”页用“跳到最新”按钮恢复（两步确认，记录跳过区间）。",
   "phase": "P1"
  },
  {
@@ -1624,10 +1624,10 @@ export const CONFIG: ConfigItem[] = [
   "scope": "global",
   "type": "path",
   "default": "<dataDir>/bootstrap-token",
-  "apply": "restart",
+  "apply": "readonly",
   "secret": true,
   "required": false,
-  "why": "首次设置密码需要带外令牌，防止未初始化面板被抢先占用。",
+  "why": "首次初始化令牌由面板自动生成在 <数据目录>/panel/manager/bootstrap-token，设置密码后作废；只读显示。",
   "phase": "P1"
  },
  {
