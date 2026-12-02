@@ -2,15 +2,28 @@
 
 三个插件在本仓库维护源码，安装到各框架后，通过随插件内置的私有 `wechat_onebot_client` 连接 SolWind 的 OneBot v11 端点。框架使用原生微信 ID 保存会话和权限，数字 ID 仅用于网关调用。
 
-| 框架 | 插件目录 | 安装入口 |
-| --- | --- | --- |
-| Hermes | [wechat_onebot](hermes/wechat_onebot/README.md) | Git 子目录 |
-| AstrBot | [astrbot_plugin_wechat_onebot](astrbot/astrbot_plugin_wechat_onebot/README.md) | Release ZIP 或复制目录 |
-| MaiBot | [wechat_adapter](maibot/wechat_adapter/README.md) | 解压或复制到部署的 `plugins/` |
+| 框架 | 插件目录 | 独立镜像仓库 | 推荐安装入口 |
+| --- | --- | --- | --- |
+| Hermes | [wechat_onebot](hermes/wechat_onebot/README.md) | [VoidInTheShell/solwind-adapter-hermes](https://github.com/VoidInTheShell/solwind-adapter-hermes) | `hermes plugins install VoidInTheShell/solwind-adapter-hermes` |
+| AstrBot | [astrbot_plugin_wechat_onebot](astrbot/astrbot_plugin_wechat_onebot/README.md) | [VoidInTheShell/solwind-adapter-astrbot](https://github.com/VoidInTheShell/solwind-adapter-astrbot) | 插件管理填写镜像仓库 URL |
+| MaiBot | [wechat_adapter](maibot/wechat_adapter/README.md) | [VoidInTheShell/solwind-adapter-maibot](https://github.com/VoidInTheShell/solwind-adapter-maibot) | `git clone` 到部署的 `plugins/` |
+
+每次发布正式版时，CI 会把三个插件目录自动镜像到对应的独立仓库；每个镜像仓库的 `main` 分支始终等于最新正式版（`dev` 日常提交不会推送到镜像仓库）。问题反馈与代码修改仍在主仓库 `VoidInTheShell/solwind` 进行。
 
 ## 安装
 
-Hermes（>=0.22.5）：从 Release notes 取 40 位提交 SHA，替换占位符。
+### Hermes（>=0.22.5）
+
+推荐直接从独立镜像仓库安装（根目录即 `plugin.yaml`，保留 `.git`，后续可直接用 `plugins update` 跟随正式版更新）：
+
+```sh
+hermes plugins install VoidInTheShell/solwind-adapter-hermes --enable --yes-deps
+# 升级到最新正式版（镜像 main 仅在正式版发布时前移）
+hermes plugins update wechat-onebot-platform
+hermes gateway restart
+```
+
+备选方式（从主仓库子目录固定 40 位提交 SHA 安装；从 Release notes 取 SHA 替换占位符，子目录安装不保留 `.git`，不能依赖 `plugins update` / `check-updates`，也不要用 tree URL 或 `@tag`）：
 
 ```sh
 hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --ref <commit-sha> --yes-deps --enable
@@ -20,16 +33,35 @@ hermes gateway restart
 ```
 
 安装用 `--enable`，不要单独执行 `plugins enable`（会扩散工具集到所有平台）。
-子目录安装不能依赖 `plugins update` / `check-updates`；不要用 tree URL 或 `@tag`。
 工具泄漏时执行 `hermes tools disable wechat_onebot --platform <p>`，微信侧执行
 `hermes tools disable qq --platform wechat_onebot`。完整的 `.env`、`config.yaml`（含 `extra`）
 正反向配置见 [SETUP](hermes/wechat_onebot/SETUP.md)。配置完成后再重启 gateway。
 
-AstrBot：从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-astrbot-<ver>.zip`，在插件管理中填写该资产的下载 URL 或上传 ZIP。也可复制 `astrbot/astrbot_plugin_wechat_onebot/` 到部署的 `data/plugins/astrbot_plugin_wechat_onebot/`。ZIP 根目录直接包含 `main.py` 和 `metadata.yaml`；不要把整个 SolWind 仓库 URL 当作独立 AstrBot 插件仓库安装。
+### AstrBot
 
-MaiBot：下载 `solwind-adapter-maibot-<ver>.zip`，创建部署的 `plugins/wechat_adapter/` 后，将 ZIP 内容解压到该目录；或直接复制 `maibot/wechat_adapter/`。MaiBot 的依赖流水线按 manifest 安装普通索引依赖，然后重启 MaiBot；无需手动安装客户端。写入 `plugins/wechat_adapter/config.toml` 的 `[plugin].enabled=true`、`[client].url`、`access_token`、稳定的 `connection_id`；[完整示例](maibot/wechat_adapter/README.md)。`adapter_policy.toml` 默认无需条目。该目录为 **GPL-3.0-or-later**，保留 MaiBot-SnowLuma-Adapter 的 LICENSE 与署名。
+推荐在 AstrBot 插件管理中直接填写独立镜像仓库地址安装（AstrBot 会拉取该仓库默认分支 `main` 的最新正式版源码归档，校验根目录 `metadata.yaml` 后安装到 `data/plugins/astrbot_plugin_wechat_onebot/` 并自动安装 `requirements.txt`；后续可在插件管理内直接更新）：
 
-升级 AstrBot/MaiBot 时替换插件源码，保留部署中的配置与令牌；由框架按新版依赖声明安装普通依赖，再重启框架。
+```text
+https://github.com/VoidInTheShell/solwind-adapter-astrbot
+```
+
+备选方式：从 [SolWind Releases](https://github.com/VoidInTheShell/solwind/releases) 或镜像仓库 Releases 下载 `solwind-adapter-astrbot-<ver>.zip`，在插件管理中上传 ZIP 或填写该资产下载 URL；也可复制 `astrbot/astrbot_plugin_wechat_onebot/` 到部署的 `data/plugins/astrbot_plugin_wechat_onebot/`。ZIP 根目录直接包含 `main.py` 和 `metadata.yaml`；不要把整个 SolWind 主仓库 URL 当作独立 AstrBot 插件仓库安装。
+
+### MaiBot
+
+推荐将独立镜像仓库克隆到部署实际挂载的 `plugins/` 目录下（MaiBot 会扫描 `plugins/` 下所有非保留子目录的 `_manifest.json` 和 `plugin.py`，不依赖目录名；`config.toml` 已在 `.gitignore` 中，升级时保留本地配置）：
+
+```sh
+cd <MaiBot部署目录>/plugins
+git clone --branch v<ver> https://github.com/VoidInTheShell/solwind-adapter-maibot
+# 或直接克隆 main（始终为最新正式版），后续在目录内执行 git pull --ff-only 升级
+```
+
+备选方式：从 [SolWind Releases](https://github.com/VoidInTheShell/solwind/releases) 或镜像仓库 Releases 下载 `solwind-adapter-maibot-<ver>.zip`，创建部署的 `plugins/wechat_adapter/` 后将 ZIP 内容解压到该目录，或直接复制 `maibot/wechat_adapter/`。
+
+MaiBot 的依赖流水线按 manifest 安装普通索引依赖，然后重启 MaiBot；无需手动安装客户端。在克隆或解压后的插件目录中写入 `config.toml` 的 `[plugin].enabled=true`、`[client].url`、`access_token`、稳定的 `connection_id`；[完整示例](maibot/wechat_adapter/README.md)。`adapter_policy.toml` 默认无需条目。该目录为 **GPL-3.0-or-later**，保留 MaiBot-SnowLuma-Adapter 的 LICENSE 与署名。
+
+使用 ZIP 或手动复制升级 AstrBot/MaiBot 时替换插件源码，保留部署中的配置与令牌；由框架按新版依赖声明安装普通依赖，再重启框架。
 
 ## 客户端版本与发布
 

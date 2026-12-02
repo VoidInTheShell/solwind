@@ -175,9 +175,16 @@ headless 模式、反向代理与从源码构建见 [部署指南](docs/deploy.m
 
 `compose.yaml` 默认创建名为 `solwind` 的共享 Docker 网络。同机运行的后端容器只需在自己的 Compose 文件中以 `external: true` 加入 `solwind` 网络，即可直接通过 `ws://solwind:<端口>` 连接 `wsServer` 端点，并通过 `http://solwind:5088/media/` 拉取媒体，无需把 OneBot 端口暴露到宿主机。跨主机或宿主机直连的后端，可参考 [deploy/compose.override.example.yaml](deploy/compose.override.example.yaml) 在 `compose.override.yaml` 中发布端点端口。
 
-本仓库的专用适配器都内置客户端，按原生 `wxid` / `@chatroom` 保存会话与权限。以下以 `ws://solwind:3001` 为例（替换为面板实际端口与令牌）：
+本仓库的专用适配器都内置客户端，按原生 `wxid` / `@chatroom` 保存会话与权限。每次发布正式版时，三个适配器会自动镜像到各自独立的仓库，且镜像仓库的 `main` 分支始终指向最新正式版（`dev` 提交不会同步到镜像）。以下以 `ws://solwind:3001` 为例（替换为面板实际端口与令牌）：
 
-**MaiBot**：从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-maibot-<ver>.zip`，解压到部署实际挂载的 `plugins/wechat_adapter/`（保留 `_vendor/`），写入 `config.toml` 并重启：
+**MaiBot**：在部署实际挂载的 `plugins/` 目录下克隆独立镜像仓库（也可从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-maibot-<ver>.zip` 解压到 `plugins/wechat_adapter/`，保留 `_vendor/`）：
+
+```sh
+cd <MaiBot部署目录>/plugins
+git clone --branch v<ver> https://github.com/VoidInTheShell/solwind-adapter-maibot
+```
+
+在该插件目录写入 `config.toml` 并重启 MaiBot：
 
 ```toml
 [plugin]
@@ -191,12 +198,18 @@ connection_id = "wechat-primary"
 
 详见 [MaiBot 说明](adapters/maibot/wechat_adapter/README.md)。
 
-**Hermes（>=0.22.5）**：从 Release notes 取 **40 位提交 SHA** 替换占位符，执行安装或升级：
+**Hermes（>=0.22.5）**：从独立镜像仓库安装（保留 `.git`，后续可直接 `plugins update` 跟随正式版升级）：
+
+```sh
+hermes plugins install VoidInTheShell/solwind-adapter-hermes --enable --yes-deps
+# 升级到最新正式版
+hermes plugins update wechat-onebot-platform
+```
+
+备选：从主仓库子目录固定 40 位提交 SHA 安装（从 Release notes 取 SHA，不支持 `plugins update`）：
 
 ```sh
 hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --ref <commit-sha> --yes-deps --enable
-# 升级使用新 SHA
-hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --force --ref <new-commit-sha> --yes-deps --enable
 ```
 
 在所属 Hermes profile 的 `config.yaml` 添加：
@@ -212,9 +225,9 @@ platforms:
       allowed_groups: ["fixture@chatroom"]
 ```
 
-在同一 profile 的 `.env` 写入 `WECHAT_ONEBOT_ACCESS_TOKEN=REPLACE_WITH_ENDPOINT_TOKEN` 与 `WECHAT_ONEBOT_ALLOWED_USERS=wxid_fixture_operator`，然后执行 `hermes gateway restart`。不要再单独执行 `hermes plugins enable`，子目录升级也不用 `hermes plugins update`；详见 [SETUP](adapters/hermes/wechat_onebot/SETUP.md)。
+在同一 profile 的 `.env` 写入 `WECHAT_ONEBOT_ACCESS_TOKEN=REPLACE_WITH_ENDPOINT_TOKEN` 与 `WECHAT_ONEBOT_ALLOWED_USERS=wxid_fixture_operator`，然后执行 `hermes gateway restart`。不要再单独执行 `hermes plugins enable`；详见 [SETUP](adapters/hermes/wechat_onebot/SETUP.md)。
 
-**AstrBot**：下载 `solwind-adapter-astrbot-<ver>.zip` 并在插件管理上传安装，重启后新建 `wechat_onebot` 平台实例：
+**AstrBot**：在 AstrBot 插件管理中直接填写独立镜像仓库地址 `https://github.com/VoidInTheShell/solwind-adapter-astrbot` 安装（备选：从 [Releases](https://github.com/VoidInTheShell/solwind/releases) 下载 `solwind-adapter-astrbot-<ver>.zip` 上传安装），重启后新建 `wechat_onebot` 平台实例：
 
 ```json
 {"id":"wechat-main","type":"wechat_onebot","enable":true,"mode":"forward","url":"ws://solwind:3001","token":"REPLACE_WITH_ENDPOINT_TOKEN"}

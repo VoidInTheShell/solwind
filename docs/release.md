@@ -54,9 +54,29 @@ scripts/release.sh latest 0.2.0         # 最新预发布，指定版本号
   - `solwind-adapter-astrbot-X.Y.Z.zip`、`solwind-adapter-maibot-X.Y.Z.zip`
   - `install.sh`（已写入当前版本号 `SCRIPT_RELEASE_VERSION`）、`compose.yaml`
   - `SHA256SUMS`（覆盖上述全部资产）
-- **Release notes**：自动列出 `git rev-parse vX.Y.Z^{commit}` 的 40 位提交 SHA、一键部署命令、managed/headless 镜像引用与多架构清单 digest、Hermes 固定 SHA 安装与 `install --force` 升级命令以及变更列表。不要把 annotated tag 对象 SHA 当作发布提交；Hermes 子目录安装见 [后端插件指南](../adapters/README.md)。
+- **Release notes**：自动列出 `git rev-parse vX.Y.Z^{commit}` 的 40 位提交 SHA、一键部署命令、managed/headless 镜像引用与多架构清单 digest、各适配器镜像仓库安装命令（保留 ZIP 资产与 Hermes 子目录固定 SHA 命令作为备选）以及变更列表。不要把 annotated tag 对象 SHA 当作发布提交；安装细则见 [后端插件指南](../adapters/README.md)。
 
 为什么在本地推 `main`：Actions 自带的 token 不能移动包含工作流文件改动的分支，用本机 `gh`/`git` 凭据就没有这个限制，也不需要在仓库里存 PAT。
+
+## 适配器独立仓库镜像（`.github/workflows/adapter-mirror.yml`）
+
+三个适配器只在 `VoidInTheShell/solwind` 维护源码，每次正式版发布完成（`release.yml` 的 `publish` 作业成功）后，`mirror-adapters` 作业会调用 `.github/workflows/adapter-mirror.yml` 执行 `adapters/mirror.sh vX.Y.Z`，将每个适配器目录同步到各自的公开仓库。镜像失败不会撤回已发布的 SolWind Release，重跑或手动补推即可。
+
+| 适配器目录 | 独立镜像仓库 | Actions Deploy Key Secret |
+| --- | --- | --- |
+| `adapters/maibot/wechat_adapter` | `VoidInTheShell/solwind-adapter-maibot` | `MIRROR_KEY_MAIBOT` |
+| `adapters/astrbot/astrbot_plugin_wechat_onebot` | `VoidInTheShell/solwind-adapter-astrbot` | `MIRROR_KEY_ASTRBOT` |
+| `adapters/hermes/wechat_onebot` | `VoidInTheShell/solwind-adapter-hermes` | `MIRROR_KEY_HERMES` |
+
+- **同步机制**：对每个目录执行 `git subtree split --prefix=<dir> <tag-commit>` 保留完整目录历史，以**仅快进（fast-forward only，绝不强推）**方式推送到镜像仓库的 `main`，再在该 split 提交上创建带注释的 tag `vX.Y.Z`（消息格式 `SolWind adapter <version> (solwind <tag>, <full monorepo sha>)`）并推送。
+- **镜像侧 Release**：Deploy Key 只有 Git 写权限、不能调用 GitHub API，因此每个适配器目录内都随源码包含一份相同的 `.github/workflows/release.yml`（同步到镜像仓库根目录）。当 `v*` tag 推送到镜像仓库时，由镜像仓库自身使用 `GITHUB_TOKEN` 创建 GitHub Release：MaiBot 与 AstrBot 用 `git archive`（排除 `.github`）打包并附带 `solwind-adapter-<name>-<version>.zip`，Hermes 创建不带附件的 Release。
+- **重跑或补推历史版本**（幂等：若镜像仓库已有指向同一 split 提交的 tag 则跳过）：
+
+```bash
+gh workflow run adapter-mirror.yml -f tag=vX.Y.Z
+```
+
+- **镜像分叉处理**：镜像仓库为只读发布目标，禁止人工向镜像仓库提交代码，CI 也不会强推。若因误操作导致镜像 `main` 分叉或同名 tag 指向其他提交，脚本会直接报错退出；需由仓库维护者人工核对镜像仓库差异，用维护者凭据恢复/回退镜像 `main` 或删除错误 tag 后，再执行 `gh workflow run adapter-mirror.yml -f tag=vX.Y.Z` 重新同步。
 
 ## GHCR 包可见性（首次推送一次性操作）
 

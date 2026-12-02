@@ -37,3 +37,13 @@ jobs:
       adapter: maibot
       repository: Mai-with-u/MaiBot
       ref: 2a9af62cec37035d29237acbe2cf3adceb700b27
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify adapter metadata, workflow parity, and mirror script
+        run: |
+          python3 adapters/check-versions.py
+          bash adapters/test-mirror.sh

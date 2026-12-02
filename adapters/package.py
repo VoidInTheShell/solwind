@@ -15,6 +15,7 @@ def package(version: str, output: Path) -> None:
         with ZipFile(output / f"solwind-adapter-{framework}-{version}.zip", "w", ZIP_DEFLATED) as archive:
             for file in sorted(source.rglob("*")):
                 relative = file.relative_to(source)
+                # Excludes dotfiles/dirs such as .github/ and .gitignore.
                 if file.is_file() and not any(
                     part.startswith(".") or part == "__pycache__" for part in relative.parts
                 ) and file.suffix != ".pyc":

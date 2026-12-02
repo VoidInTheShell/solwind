@@ -121,13 +121,33 @@ jobs:
               echo "  - Digest: \`ghcr.io/voidintheshell/solwind@${HEADLESS_DIGEST}\`"
             fi
             echo
-            echo '## Hermes install / upgrade'
+            echo '## Adapters'
+            echo 'Each adapter is mirrored to its own repository on every stable release (`main` tracks the latest stable release).'
+            echo
+            echo '### Hermes (>=0.22.5)'
+            echo '```sh'
+            echo 'hermes plugins install VoidInTheShell/solwind-adapter-hermes --enable --yes-deps'
+            echo '# Upgrade:'
+            echo 'hermes plugins update wechat-onebot-platform'
+            echo 'hermes gateway restart'
+            echo '```'
+            echo 'Alternative (pinned-SHA monorepo subdirectory; does not support `plugins update`):'
             echo '```sh'
             echo "hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --ref $SHA --yes-deps --enable"
             echo "hermes plugins install VoidInTheShell/solwind#adapters/hermes/wechat_onebot --force --ref $SHA --yes-deps --enable"
-            echo 'hermes gateway restart'
             echo '```'
-            echo 'Use install --enable; do not run a separate enable or plugins update for this subdirectory install. See adapters/README.md for configuration and platform tool scopes.'
+            echo 'Use `install --enable`; do not run a separate `hermes plugins enable`. See `adapters/README.md` for configuration and platform tool scopes.'
+            echo
+            echo '### AstrBot'
+            echo '- Install via the AstrBot plugin manager using the mirror repository URL: `https://github.com/VoidInTheShell/solwind-adapter-astrbot`'
+            echo "- Alternative: download \`solwind-adapter-astrbot-${VERSION}.zip\` from the release assets below and upload/paste its URL in the plugin manager."
+            echo
+            echo '### MaiBot'
+            echo "Clone into MaiBot's \`plugins/\` directory:"
+            echo '```sh'
+            echo "git clone --branch ${tag} https://github.com/VoidInTheShell/solwind-adapter-maibot"
+            echo '```'
+            echo "- Alternative: extract \`solwind-adapter-maibot-${VERSION}.zip\` from the release assets below into \`plugins/wechat_adapter/\`."
             echo
             echo "## Changes"
             if [ -n "$prev" ]; then
@@ -143,3 +163,10 @@ jobs:
             "solwind-${VERSION}.tar.gz" "solwind-${VERSION}.tar.gz.sha256" \
             "solwind-adapter-astrbot-${VERSION}.zip" "solwind-adapter-maibot-${VERSION}.zip" \
             install.sh compose.yaml SHA256SUMS
+
+  mirror-adapters:
+    needs: [verify, publish]
+    uses: ./.github/workflows/adapter-mirror.yml
+    with:
+      tag: v${{ needs.verify.outputs.version }}
+    secrets: inherit

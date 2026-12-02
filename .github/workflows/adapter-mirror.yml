@@ -1,0 +1,45 @@
+# Reusable + manual workflow: mirror the three adapter directories to their
+# standalone repositories at a stable release tag vX.Y.Z.
+name: adapter-mirror
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Stable release tag (vX.Y.Z)
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag (vX.Y.Z) to mirror or back-fill
+        type: string
+        required: true
+
+concurrency:
+  group: adapter-mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.repository == 'VoidInTheShell/solwind'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Mirror adapters to standalone repositories
+        env:
+          TAG: ${{ inputs.tag }}
+          MIRROR_KEY_MAIBOT: ${{ secrets.MIRROR_KEY_MAIBOT }}
+          MIRROR_KEY_ASTRBOT: ${{ secrets.MIRROR_KEY_ASTRBOT }}
+          MIRROR_KEY_HERMES: ${{ secrets.MIRROR_KEY_HERMES }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a stable tag"; exit 1; }
+          cp adapters/mirror.sh "$RUNNER_TEMP/mirror.sh"
+          git checkout --detach "refs/tags/${TAG}"
+          bash "$RUNNER_TEMP/mirror.sh" "$TAG"

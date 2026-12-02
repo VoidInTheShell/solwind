@@ -19,3 +19,17 @@ for path, actual in values.items():
     if actual != version:
         raise SystemExit(f"{path}: {actual} differs from VERSION {version}")
     print(f"{path}: {actual}")
+
+workflows = [
+    root / "adapters" / plugin / ".github/workflows/release.yml"
+    for plugin in (
+        "hermes/wechat_onebot",
+        "astrbot/astrbot_plugin_wechat_onebot",
+        "maibot/wechat_adapter",
+    )
+]
+first = workflows[0].read_bytes()
+for wf in workflows[1:]:
+    if wf.read_bytes() != first:
+        raise SystemExit(f"{wf.relative_to(root)} differs from {workflows[0].relative_to(root)}")
+print(f"mirror release workflow: {len(workflows)} identical copies")
