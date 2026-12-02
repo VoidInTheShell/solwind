@@ -19,6 +19,12 @@
 
 [agent-wechat](https://github.com/thisnick/agent-wechat) 把个人微信变成了可编程的 HTTP/SSE 接口，而 MaiBot、Hermes、AstrBot 等机器人框架对接的是 OneBot 协议。SolWind 是两者之间的网关：它以独立的 Node.js 进程连接 agent-wechat（固定基线 `v3.2.1`），把一个微信账号的消息、媒体与操作翻译成 OneBot v11，让现有机器人框架像接 QQ 一样接入微信。管理面板（React WebUI）与媒体代理共用同一端口。
 
+<p align="center">
+  <img src="docs/images/panel-overview.png" alt="SolWind 管理面板「总览」：微信账号、微信客户端、入站管线到 OneBot 端点的整条链路，以及登录时长、消息趋势和待处理事项" width="900">
+</p>
+
+<p align="center"><sub>管理面板「总览」：一屏看清从微信到各个机器人后端的整条链路（截图使用演示数据）</sub></p>
+
 ### 特色
 
 - **单容器开箱即用**：默认镜像内置并监管 `wx`，附带含视频与语音编码器的 FFmpeg；打开面板扫码即可登录，文本、图片、语音、视频、文件都能收发。
@@ -146,7 +152,7 @@ mkdir -p ~/solwind && cd ~/solwind
 curl -fsSLO https://github.com/VoidInTheShell/solwind/releases/latest/download/compose.yaml
 curl -fsSLO https://github.com/VoidInTheShell/solwind/releases/latest/download/SHA256SUMS
 grep ' compose\.yaml$' SHA256SUMS | sha256sum -c -
-printf 'SOLWIND_VERSION=latest\nPANEL_PUBLISH_ADDR=127.0.0.1\nPANEL_PORT=5088\n' > .env
+curl -fsSLo .env https://raw.githubusercontent.com/VoidInTheShell/solwind/main/deploy/.env.example   # 带注释说明，按需修改
 chmod 600 .env
 docker compose pull && docker compose up -d
 docker compose exec solwind cat /data/panel/manager/bootstrap-token
@@ -260,7 +266,7 @@ platforms:
 | `UPSTREAM_TOKEN_PATH` | 无（headless 必填） | headless | 宿主机外部 daemon 令牌文件路径（`0600`，容器 UID 1000 可读） |
 | `SOLWIND_DATA_DIR` / `SOLWIND_BIND` / `SOLWIND_PORT` | `/data` / `0.0.0.0` / `5088` | 首次初始化 / 源码 | 数据目录与首次生成 `config.json` 的监听参数 |
 
-完整模板见 [server/.env.example](server/.env.example) 与 [deploy/compose.override.example.yaml](deploy/compose.override.example.yaml)。
+完整模板见 [deploy/.env.example](deploy/.env.example)（一键部署 / 预构建镜像）、[server/.env.example](server/.env.example)（从源码构建）与 [deploy/compose.override.example.yaml](deploy/compose.override.example.yaml)。
 
 ### 常用运行期配置项
 
