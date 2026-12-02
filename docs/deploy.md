@@ -47,7 +47,7 @@ mkdir -p ~/solwind && cd ~/solwind
 curl -fsSLO https://github.com/VoidInTheShell/solwind/releases/latest/download/compose.yaml
 curl -fsSLO https://github.com/VoidInTheShell/solwind/releases/latest/download/SHA256SUMS
 grep ' compose\.yaml$' SHA256SUMS | sha256sum -c -
-curl -fsSLo .env https://raw.githubusercontent.com/VoidInTheShell/solwind/main/deploy/.env.example   # 带注释说明，按需修改
+curl -fsSLo .env https://raw.githubusercontent.com/VoidInTheShell/solwind/HEAD/deploy/.env.example   # 带注释说明，按需修改
 chmod 600 .env
 docker compose pull && docker compose up -d
 docker compose ps
