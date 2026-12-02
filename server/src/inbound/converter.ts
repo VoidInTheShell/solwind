@@ -2,7 +2,7 @@ import type { NativePort, KnownNativeEvent, NativeMessage, NativeMessagePage, Na
 import type { StorePort, PanelStorePort, EventConverter, PreparedInbound, StoreBinding, MessageMapRow } from '../contract/store.ts';
 import type { EndpointConfig } from '../contract/config.ts';
 import type { MessageEvent, MessageInfo, OneBotEvent } from '../contract/onebot.ts';
-import { buildSender, classifyConversation, convertInboundMessageSegments, formatMessageContent, isGroupThreadId, isMentioningSelf, isSystemPromptMessage, isSkippedSystemMessage } from '../message/index.ts';
+import { buildSender, classifyConversation, classifyMessageKind, convertInboundMessageSegments, formatMessageContent, isGroupThreadId, isMentioningSelf, isSystemPromptMessage, isSkippedSystemMessage } from '../message/index.ts';
 
 import { friendRequestFlag } from '../message/friend-request.ts';
 import type { MediaService } from '../media/service.ts';
@@ -79,7 +79,7 @@ export class TextEventConverter implements EventConverter {
     const { event, message: m } = prepared;
     if (event.kind === 'friend_request.updated') {
       const request = prepared.friendRequest, policy = endpoint.policy.inbound;
-      if (!request || request.direction !== 'incoming' || !request.actionable || !policy.privateEnabled || policy.userBlocklist.includes(request.peerId)) return [];
+      if (policy.forwardFriendRequests === false || !request || request.direction !== 'incoming' || !request.actionable || !policy.privateEnabled || policy.userBlocklist.includes(request.peerId)) return [];
       return [{ time: Math.floor(Date.parse(event.createdAt) / 1000), self_id: this.store.peer('user', this.binding.ownUsername).num,
         post_type: 'request', request_type: 'friend', user_id: this.store.peer('user', request.peerId).num,
         comment: request.message, flag: friendRequestFlag(request.id, request.version), wechat: { platform: 'wechat', user: request.peerId } }];
@@ -89,6 +89,7 @@ export class TextEventConverter implements EventConverter {
     if (event.kind === 'message.recalled') {
       if (!prepared.recalled || !m) return [];
       const group = isGroupThreadId(m.threadId), policy = endpoint.policy.inbound;
+      if (policy.forwardRecalls === false) return [];
       const sender = m.senderId ?? (m.direction === 'outgoing' ? this.binding.ownUsername : m.threadId);
       if (policy.userBlocklist.includes(sender)) return [];
       if (forward !== 'on' && (group ? policy.groupMode === 'none' || policy.groupMode === 'allowlist' && !policy.groupAllowlist.includes(m.threadId) || policy.groupMode === 'blocklist' && policy.groupBlocklist.includes(m.threadId) : !policy.privateEnabled || policy.privateAllowlist.length > 0 && !policy.privateAllowlist.includes(m.threadId))) return [];
@@ -108,11 +109,13 @@ export class TextEventConverter implements EventConverter {
     const group = isGroupThreadId(m.threadId);
     if (p.userBlocklist.includes(m.senderId ?? '')) return [];
     const category = classifyConversation(m.threadId, prepared.contact, prepared.group);
-    if (forward !== 'on' && !p.conversationTypes.includes(category)) return [];
+    const allowedByNoticeSwitch = (category === 'T04' && p.officialAccountAsNotice) || (category === 'T05' && p.systemAsNotice);
+    if (forward !== 'on' && !allowedByNoticeSwitch && !p.conversationTypes.includes(category)) return [];
+    if (Array.isArray(p.messageTypes) && !p.messageTypes.includes(classifyMessageKind(m))) return [];
     if (group) {
       if (forward !== 'on' && (p.groupMode === 'none' || p.groupMode === 'allowlist' && !p.groupAllowlist.includes(m.threadId) || p.groupMode === 'blocklist' && p.groupBlocklist.includes(m.threadId))) return [];
       if (p.groupAtSelfOnly && !isMentioningSelf(m, this.binding.ownUsername)) return [];
-    } else if (forward !== 'on' && (!p.privateEnabled || p.privateAllowlist.length > 0 && !p.privateAllowlist.includes(m.threadId))) return [];
+    } else if (category === 'T01' && forward !== 'on' && (!p.privateEnabled || p.privateAllowlist.length > 0 && !p.privateAllowlist.includes(m.threadId))) return [];
     if (isSkippedSystemMessage(m)) return [];
     const noticeType = category === 'T04' ? 'wechat_official_message' : category === 'T05' || isSystemPromptMessage(m) ? 'wechat_system' : undefined;
     if (forward !== 'on' && (category === 'T04' && !p.officialAccountAsNotice || category === 'T05' && !p.systemAsNotice)) return [];

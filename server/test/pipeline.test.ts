@@ -24,7 +24,7 @@ function endpoint(id: string, patch: Partial<EndpointConfig> = {}): EndpointConf
   return { id, name: id, enabled: true, type: 'wsServer', host: '127.0.0.1', port: 0, path: '/',
     url: '', accessToken: '', allowQueryToken: false, messageFormat: 'array', reportSelfMessage: false,
     heartbeatIntervalMs: 0, reconnectIntervalMs: 10, role: 'Universal', enableWebSocket: true,
-    maxPayloadBytes: 0, maxConnections: 32, post: { timeoutMs: 100, secret: 'fixture-secret', quickOperation: false },
+    maxPayloadBytes: 0, maxConnections: 32, post: { timeoutMs: 100, secret: 'fixture-secret' },
     outbox: { maxMB: 16, onFull: 'drop_oldest', whileDisabled: 'skip' },
     compat: { identity: 'solwind', voiceFormat: 'inherit' }, ...patch } as EndpointConfig;
 }
@@ -400,7 +400,7 @@ test('a commit during an in-flight delivery triggers another drain without the r
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const ep = endpoint('fixture_notify', { type: 'httpPost', reconnectIntervalMs: 60_000,
-    post: { timeoutMs: 3000, secret: '', quickOperation: false },
+    post: { timeoutMs: 3000, secret: '' },
     url: 'http://127.0.0.1:' + (server.address() as { port: number }).port });
   const f = await fixture(t, [ep]);
   const runtime = await startEndpointDelivery({ endpoint: ep, store: f.store, dispatcher, selfId: 1,

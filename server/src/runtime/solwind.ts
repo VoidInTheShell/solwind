@@ -1,10 +1,11 @@
 import { randomUUID, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { networkInterfaces } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { CONFIG } from '../../../web/src/lib/config-schema.ts';
-import { ConfigStore, buildEndpointConfig } from '../config/store.ts';
+import { ConfigStore, buildEndpointConfig, parseReconnectBackoff } from '../config/store.ts';
 import type { ConfigStoreOptions, EndpointFlatValues } from '../config/store.ts';
 import type { EndpointConfig, GatewayConfig, ObservableSnapshot } from '../contract/config.ts';
 import type { NativeAccount, NativeMessage, NativeStatus } from '../contract/native.ts';
@@ -36,14 +37,26 @@ export interface RuntimeOptions {
   log?: (line: LogLine) => void;
   /** Tests run the real supervisor with a fake daemon executable. */
   startNative?: typeof startBundledNative;
+  /** Optional managed crash-restart backoff bounds (defaults: 1s..30s, reset after 60s uptime). */
+  managedBackoff?: { minMs?: number; maxMs?: number; stableResetMs?: number };
 }
 type Delivery = Awaited<ReturnType<typeof startEndpointDelivery>>;
+export const MANAGED_BACKOFF_MIN_MS = 1000;
+export const MANAGED_BACKOFF_MAX_MS = 30000;
+export const MANAGED_STABLE_RESET_MS = 60000;
+export function nextManagedBackoffMs(
+  prevMs: number,
+  stableMs: number,
+  minMs = MANAGED_BACKOFF_MIN_MS,
+  maxMs = MANAGED_BACKOFF_MAX_MS,
+  resetMs = MANAGED_STABLE_RESET_MS,
+): number {
+  if (stableMs >= resetMs || prevMs <= 0) return minMs;
+  return Math.min(maxMs, prevMs * 2);
+}
 function reconnectBackoff(value: string): number[] {
-  const range = /^(\d+)\.\.(\d+)/.exec(value);
-  if (!range) return value.split(/[,\s]+/).map(Number);
-  const min = Number(range[1]), max = Number(range[2]), result = [min];
-  while (result.at(-1)! < max) result.push(Math.min(max, result.at(-1)! * 2));
-  return result;
+  const parsed = parseReconnectBackoff(value);
+  return parsed ? parsed.sequence : [1000, 2000, 4000, 8000, 16000, 30000];
 }
 function panelEndpoint(): EndpointConfig {
   const flat = Object.fromEntries(CONFIG.filter(item => item.scope === 'endpoint').map(item => [item.key,
@@ -70,7 +83,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     onApply: next => apply(next), observables: () => observables() });
   let effective = config.gatewayConfig();
   streams.configureLogs(effective.manager.logLevel, effective.manager.logMaxEntries);
-  const store = new ContractStore({ path: join(root, 'solwind.sqlite'), salt: effective.idMapping.salt,
+  const store = new ContractStore({ path: join(root, 'solwind.sqlite'),
     messageRetentionDays: effective.idMapping.messageRetentionDays,
     sendIntentRetentionDays: effective.reliability.sendIntentRetentionDays,
     postAttemptRetentionDays: effective.reliability.postAttemptRetentionDays });
@@ -115,7 +128,15 @@ export async function startSolwind(options: RuntimeOptions = {}) {
   };
   const startedAt = new Date().toISOString();
   const restarts: number[] = [];
+  const closeController = new AbortController();
+  const backoffMinMs = options.managedBackoff?.minMs ?? MANAGED_BACKOFF_MIN_MS;
+  const backoffMaxMs = options.managedBackoff?.maxMs ?? MANAGED_BACKOFF_MAX_MS;
+  const stableResetMs = options.managedBackoff?.stableResetMs ?? MANAGED_STABLE_RESET_MS;
+  let managedReadySince = 0;
+  let crashBackoffMs = 0;
+  let nextRetryAt = 0;
   let restarting: Promise<void> | undefined;
+  let autoRestarting: Promise<void> | undefined;
   const launchManaged = async () => {
     const listen = new URL('http://' + effective.upstream.managed.listen);
     supervisor = await (options.startNative ?? startBundledNative)({ dataRoot: root, nativeDataDir: effective.upstream.managed.dataDir,
@@ -218,7 +239,7 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     const state = async (): Promise<ClientState> => {
       const snapshot = intake?.snapshot();
       const processState = supervisor?.inspect();
-      const daemonAvailable = available && !restarting && !processState?.exited && !processState?.stopping;
+      const daemonAvailable = available && !restarting && !autoRestarting && !processState?.exited && !processState?.stopping;
       const own = nativeAccount?.ownUsername || binding.ownUsername;
       const account: Account = { wxid: own, selfId: own ? store.peer('user', own).num : 0,
         nickname: ownProfile?.nickname ?? '', alias: ownProfile?.alias ?? '',
@@ -230,8 +251,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         cursor: { current: snapshot?.cursor.current ?? '0', acked: snapshot?.cursor.acked ?? '0', newest: snapshot?.cursor.newest ?? '0', retainedFrom: '' /* not reported by agent-wechat */ },
         stream: snapshot?.stream ?? { state: 'reconnecting', connectedAt: '', reconnects24h: 0, lastEventAt: '' },
         pipeline: daemonAvailable && effective.gateway.autoStart ? snapshot?.pipeline ?? 'paused' : 'paused' };
-      const daemon: ClientState['daemon'] = restarting
-        ? { kind: 'restarting', at: disconnectedAt, exitCode: processState?.exitCode ?? 0, attempt: restarts.length, maxAttempts: restarts.length, nextRetrySec: 0 }
+      const daemon: ClientState['daemon'] = (restarting || autoRestarting)
+        ? { kind: 'restarting', at: disconnectedAt, exitCode: processState?.exitCode ?? 0, attempt: restarts.length, maxAttempts: restarts.length, nextRetrySec: nextRetryAt > Date.now() ? Math.ceil((nextRetryAt - Date.now()) / 1000) : 0 }
         : processState?.exited || processState?.stopping
           ? { kind: 'stopped', at: disconnectedAt, exitCode: processState.exitCode ?? 0, attempts: restarts.length }
           : { kind: available ? 'ready' : 'starting' };
@@ -242,12 +263,22 @@ export async function startSolwind(options: RuntimeOptions = {}) {
           : nativeAccount.connection === 'reconnecting' ? { kind: 'reconnecting', since: disconnectedAt, attempt: 0, nextRetrySec: 0 }
           : { kind: 'disconnected', at: disconnectedAt } };
     };
-    const restart = async () => {
+    const runRestart = async (manual = true) => {
       if (upstream.mode !== 'managed') throw Object.assign(new Error('Headless daemon is externally managed'), { code: 'headless_mode' });
+      if (manual) { crashBackoffMs = 0; nextRetryAt = 0; }
       if (restarting) return restarting;
-      restarting = (async () => { available = false; await supervisor?.close(); restarts.push(Date.now()); await launchManaged(); await supervisor!.ready; await refreshIdentity(); })().finally(() => { restarting = undefined; });
+      restarting = (async () => {
+        available = false;
+        await supervisor?.close();
+        restarts.push(Date.now());
+        await launchManaged();
+        await supervisor!.ready;
+        await refreshIdentity();
+        managedReadySince = Date.now();
+      })().finally(() => { restarting = undefined; });
       return restarting;
     };
+    const restart = () => runRestart(true);
     const endpointsSeen = new EndpointObserver({ appendLog: row => store.appendEndpointLog(row), log: (text, level) => log(text, level, 'endpoint') });
     const endpointProbe = (id: string) => ({ config: effective.endpoints.find(ep => ep.id === id), running: deliveries.has(id), inspect: deliveries.get(id)?.delivery.inspect() });
     const endpointRuntime = (id: string) => ({ state: endpointsSeen.state(id, endpointProbe(id)), clients: deliveries.get(id)?.delivery.connectedClients() ?? 0, outbox: store.outboxUsage(id), stats: store.endpointMetrics(id) });
@@ -376,7 +407,8 @@ export async function startSolwind(options: RuntimeOptions = {}) {
         for (const id of ids) void deliveries.get(id)?.delivery.flush().catch(() => log('delivery_failed', 'warn')); },
       connectedClients: id => deliveries.get(id)?.delivery.connectedClients() ?? 0 });
     await updateDeliveries(effective);
-    panel = await startPanel({ version, publicOrigin: panelPublicOrigin(effective.media.proxy.publicBaseUrl,config.snapshot().automatic?.['media.proxy.publicBaseUrl']?.value),
+    panel = await startPanel({ version,
+      publicOrigin: () => config.hasExplicitPublicBaseUrl() ? panelPublicOrigin(config.getGlobal('media.proxy.publicBaseUrl')) : undefined,
       mediaLink: (id,kind) => media.link({messageId:id,kind:kind!}), dataDir: root, config, native, dispatcher, store, recorder, streams, mediaRoute: (req, res) => media.route(req, res),
       messageSenders: nums => store.sendEndpoints(nums),
       messageRows: () => effective.messageLog.persist ? store.panelMessages(binding.accountId).slice(0,effective.messageLog.maxEntries) : [...messageRing.values()].reverse().slice(0,effective.messageLog.maxEntries),
@@ -413,15 +445,44 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     config.setDerivePublicBaseUrl(() => automaticBase);
     effective.media.proxy.publicBaseUrl = config.gatewayConfig().media.proxy.publicBaseUrl;
     media.config.proxy.publicBaseUrl = effective.media.proxy.publicBaseUrl.replace(/\/media\/?$/, "");
-    void daemonStarted.then(() => { daemonSettled = true; if (!closed) void intake!.start(); });
+    void daemonStarted.then((ok) => { daemonSettled = true; if (ok && supervisor) managedReadySince = Date.now(); if (!closed) void intake!.start(); });
     let polling = false;
     let pollWork: Promise<void> | undefined;
     const pollStatus = () => {
       if (polling || closed || !daemonSettled) return;
       polling = true;
       pollWork = (async () => {
-        try { await refreshIdentity(); }
-        catch { available = false; if (supervisor?.inspect().exited) await restart().catch(() => log('daemon_restart_failed', 'error')); }
+        try {
+          await refreshIdentity();
+          if (supervisor && managedReadySince > 0 && crashBackoffMs > 0 && Date.now() - managedReadySince >= stableResetMs) {
+            crashBackoffMs = 0;
+          }
+        } catch {
+          available = false;
+          if (supervisor?.inspect().exited && !restarting && !autoRestarting && !closed) {
+            const stableMs = managedReadySince > 0 ? Date.now() - managedReadySince : 0;
+            const waitMs = nextManagedBackoffMs(crashBackoffMs, stableMs, backoffMinMs, backoffMaxMs, stableResetMs);
+            crashBackoffMs = waitMs;
+            managedReadySince = 0;
+            nextRetryAt = Date.now() + waitMs;
+            log(`daemon_restart_backoff ${waitMs}ms`, 'warn', 'native');
+            autoRestarting = (async () => {
+              try {
+                await delay(waitMs, undefined, { signal: closeController.signal });
+                if (closed || !supervisor?.inspect().exited) return;
+                nextRetryAt = 0;
+                await runRestart(false);
+              } catch (error) {
+                if (!closed && !(error instanceof Error && error.name === 'AbortError')) {
+                  log('daemon_restart_failed', 'error', 'native');
+                }
+              } finally {
+                nextRetryAt = 0;
+                autoRestarting = undefined;
+              }
+            })();
+          }
+        }
         await updateDeliveries(effective).catch(() => log('delivery_reconcile_failed', 'warn'));
         if (!closed) {
           const current = await state(); streams.state({ event: 'account', data: current.account });
@@ -446,10 +507,10 @@ export async function startSolwind(options: RuntimeOptions = {}) {
     return { config, store, native, intake, panel, streams, dispatcher, state,
       endpointAddress: (id: string) => deliveries.get(id)?.delivery.address(),
       async close() {
-        if (closed) return; closed = true; clearInterval(poll); clearTimeout(firstPurge); clearInterval(purge);
+        if (closed) return; closed = true; closeController.abort(); clearInterval(poll); clearTimeout(firstPurge); clearInterval(purge);
         await intake!.stop(); await pollWork; await deliveryUpdates; await panel!.close();
         for (const { delivery } of deliveries.values()) await delivery.close();
-        await restarting; await supervisor?.close(); store.close();
+        await autoRestarting; await restarting; await supervisor?.close(); store.close();
       } };
   } catch (error) {
     await intake?.stop(); await panel?.close();

@@ -15,12 +15,12 @@ const random = () => randomBytes(32).toString('base64url');
 const COOKIE = 'wechat_manager_session';
 
 export class ManagerAuth {
-  storage: ManagerStorage; now: () => number; secure: boolean;
+  storage: ManagerStorage; now: () => number; secure: boolean | (() => boolean);
   idleMs: () => number; absoluteMs: () => number;
   sessions: Map<string, Session>; failures: Map<string, { count: number; until: number }>;
   record: { version: number; verifier: { salt: string; hash: string } | null };
   bootstrap?: string; bootstrapPath?: string | null;
-  constructor(storage: ManagerStorage, { bootstrapToken, now = Date.now, secure = false, idleMs = () => 1800000, absoluteMs = () => 86400000 }: { bootstrapToken?: string; now?: () => number; secure?: boolean; idleMs?: () => number; absoluteMs?: () => number } = {}) {
+  constructor(storage: ManagerStorage, { bootstrapToken, now = Date.now, secure = false, idleMs = () => 1800000, absoluteMs = () => 86400000 }: { bootstrapToken?: string; now?: () => number; secure?: boolean | (() => boolean); idleMs?: () => number; absoluteMs?: () => number } = {}) {
     this.storage = storage; this.now = now; this.secure = secure;
     this.idleMs = idleMs; this.absoluteMs = absoluteMs;
     this.sessions = new Map(); this.failures = new Map();
@@ -38,9 +38,10 @@ export class ManagerAuth {
     }
   }
   get initialized() { return this.record.verifier !== null; }
-  cookie(value: string, clear = false) {
+  cookie(value: string, clear = false, secureOverride?: boolean) {
     const maxAgeSec = clear ? 0 : Math.max(60, Math.floor(this.absoluteMs() / 1000));
-    return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; ${this.secure ? 'Secure; ' : ''}Max-Age=${maxAgeSec}`;
+    const isSecure = secureOverride ?? (typeof this.secure === 'function' ? this.secure() : this.secure);
+    return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; ${isSecure ? 'Secure; ' : ''}Max-Age=${maxAgeSec}`;
   }
   session(req: IncomingMessage) {
     const raw = req.headers.cookie;
@@ -60,13 +61,13 @@ export class ManagerAuth {
     if (!session) fail('unauthenticated', 401);
     if (!equal(req.headers['x-csrf-token'], session.csrf)) fail('csrf_rejected', 403);
   }
-  create() {
+  create(secureOverride?: boolean) {
     const now = this.now(), idle = this.idleMs(), abs = this.absoluteMs();
     for (const [key, value] of this.sessions) if (now - value.last > idle || now - value.created > abs) this.sessions.delete(key);
     if (this.sessions.size >= 32) this.sessions.delete(this.sessions.keys().next().value!);
     const token = random(), session = { csrf: random(), created: now, last: now };
     this.sessions.set(digest(token).toString('hex'), session);
-    return { body: { initialized: true, authenticated: true, csrfToken: session.csrf }, cookie: this.cookie(token) };
+    return { body: { initialized: true, authenticated: true, csrfToken: session.csrf }, cookie: this.cookie(token, false, secureOverride) };
   }
   throttle(peer: string) {
     const now = this.now();
@@ -95,7 +96,7 @@ export class ManagerAuth {
     const candidate = await this.hash(password, verifier.salt);
     return equal(candidate.hash, verifier.hash);
   }
-  async bootstrapLogin(input: unknown, peer: string) {
+  async bootstrapLogin(input: unknown, peer: string, secureOverride?: boolean) {
     const body = shape(input, ['bootstrapToken', 'password']); this.throttle(peer);
     if (this.initialized) fail('already_initialized', 409);
     if (!equal(body.bootstrapToken, this.bootstrap)) this.reject(peer);
@@ -107,22 +108,22 @@ export class ManagerAuth {
     const path = join(this.storage.directory, 'bootstrap-token');
     if (readPrivate(path, 4096)) unlinkSync(path);
     this.failures.delete(peer);
-    return this.create();
+    return this.create(secureOverride);
   }
-  async login(input: unknown, peer: string) {
+  async login(input: unknown, peer: string, secureOverride?: boolean) {
     const body = shape(input, ['password']); this.throttle(peer);
     if (!this.initialized || !await this.matches(body.password)) this.reject(peer);
-    this.failures.delete(peer); return this.create();
+    this.failures.delete(peer); return this.create(secureOverride);
   }
-  logout(session: (Session & { key: string }) | null) { if (session) this.sessions.delete(session.key); return this.cookie('', true); }
-  async change(input: unknown, peer: string) {
+  logout(session: (Session & { key: string }) | null, secureOverride?: boolean) { if (session) this.sessions.delete(session.key); return this.cookie('', true, secureOverride); }
+  async change(input: unknown, peer: string, secureOverride?: boolean) {
     const body = shape(input, ['currentPassword', 'newPassword']); this.throttle(peer);
     if (!await this.matches(body.currentPassword)) this.reject(peer);
     this.password(body.newPassword);
     const verifier = await this.hash(body.newPassword as string);
     this.storage.write('auth.json', { version: 1, verifier }); this.record = { version: 1, verifier };
     this.sessions.clear(); this.failures.delete(peer);
-    return this.cookie('', true);
+    return this.cookie('', true, secureOverride);
   }
   async setPassword(newPassword: unknown) {
     const valid = this.password(newPassword);

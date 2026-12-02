@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { LevelBadge, LoadError, Loading, Mono, PageHeader, Reconnecting, StateBadge, fmtBytes, fmtNum, fmtTime } from "@/components/common";
-import { ConfigGroup, ENUM_LABEL, useConfigValues, type Values } from "@/components/config-form";
+import { ConfigGroup, ENUM_LABEL, configuredOf, useConfigValues, type Values } from "@/components/config-form";
 import { type ConfigItem } from "@/lib/config-schema";
-import { ENDPOINT_SECTIONS, endpointItem } from "@/lib/settings-tree";
+import { ENDPOINT_SECTIONS, allEndpointItemsForKind, visibleEndpointSectionItems } from "@/lib/settings-tree";
 import { ENDPOINT_KIND_LABEL } from "@/lib/labels";
 import type { Endpoint, EndpointEditor, EndpointKind, EndpointLog, Page } from "@/lib/types";
 import { ApiError, api, errorText, seg, useQuery } from "@/lib/api";
@@ -29,8 +29,6 @@ const KIND_META: Record<SchemaType, { icon: React.ComponentType<{ className?: st
 };
 
 const ep = (k: string) => `endpoints[].${k}`;
-const sectionItems = (sec: (typeof ENDPOINT_SECTIONS)[number], kind: SchemaType) =>
-  sec.keys.filter((k) => !sec.only?.[k] || sec.only[k]!.includes(kind)).map(endpointItem).filter(Boolean) as ConfigItem[];
 
 /** 后端读回的端点配置 → 表单值。密钥只回 {configured}，表单里留空（留空保存即保留现值）。 */
 function formValues(values: EndpointEditor["values"]): Values {
@@ -89,9 +87,16 @@ function EditorForm({
   onConflict: () => void;
   dirtyRef: React.MutableRefObject<boolean>;
 }) {
-  const sections = ENDPOINT_SECTIONS.map((sec) => ({ ...sec, items: sectionItems(sec, kind) })).filter((sec) => sec.items.length > 0);
-  const all = sections.flatMap((s) => s.items);
+  const all = React.useMemo(() => allEndpointItemsForKind(kind), [kind]);
   const { values, set, dirty, reset } = useConfigValues(all, editor ? formValues(editor.values) : { [ep("name")]: `新${ENUM_LABEL[kind]}`, [ep("type")]: kind });
+  const configured = React.useMemo(() => configuredOf(editor?.values as Record<string, unknown> | undefined), [editor?.values]);
+  const sections = ENDPOINT_SECTIONS
+    .filter((sec) => !sec.tabWhen || sec.tabWhen(kind, values))
+    .map((sec) => {
+      const vis = visibleEndpointSectionItems(sec, kind, values, !endpoint);
+      return { ...sec, common: vis.common, advanced: vis.advanced, items: [...vis.common, ...vis.advanced] };
+    })
+    .filter((sec) => sec.items.length > 0);
   const [cur, setCur] = React.useState(sections[0].id);
   const [saving, setSaving] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
@@ -174,7 +179,15 @@ function EditorForm({
           <h3 className="text-sm font-semibold">{active.label}</h3>
           {active.description && <p className="mt-0.5 text-xs text-muted-foreground">{active.description}</p>}
           {active.note && <p className="mt-3 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">{active.note}</p>}
-          <ConfigGroup items={active.items} values={values} set={set} dirty={dirty} />
+          <ConfigGroup
+            groupId={`ep:${endpoint?.id ?? "new"}:${active.id}`}
+            common={active.common}
+            advanced={active.advanced}
+            values={values}
+            set={set}
+            dirty={dirty}
+            configured={configured}
+          />
         </SheetBody>
       </div>
       <SheetFooter className="justify-between">
@@ -210,7 +223,7 @@ function Picker({ onPick, onClose }: { onPick: (k: SchemaType) => void; onClose:
       <SheetContent className="sm:max-w-lg">
         <SheetHeader>
           <SheetTitle>新建端点</SheetTitle>
-          <SheetDescription>按后端的连接方式选择。连接方式参考 NapCat / SnowLuma 的四类划分。</SheetDescription>
+          <SheetDescription>按机器人的连接方式选择对应类型。</SheetDescription>
         </SheetHeader>
         <SheetBody className="flex flex-col gap-2">
           {(Object.keys(KIND_META) as SchemaType[]).map((k) => {
@@ -461,7 +474,7 @@ function EndpointCard({ e, toggling, onToggle, onEdit, onLogs }: { e: Endpoint; 
         ) : (
           <Chip tone="off">不允许出站</Chip>
         )}
-        <Chip>{p.outboundScope === "replied" ? "仅回复过的会话" : "仅已映射会话"}</Chip>
+        <Chip>{p.outboundScope === "replied" ? "仅回复近期会话" : "所有已知会话"}</Chip>
         <Chip>
           <Gauge className="size-3" />
           {p.rate.perChatPerMin}/分

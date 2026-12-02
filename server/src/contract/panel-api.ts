@@ -267,7 +267,7 @@ export interface Page<T> { items: T[]; total: number; page: number; pageSize: nu
 export type EndpointKey = Extract<ConfigKey, `endpoints[].${string}`>;
 export type PreferenceKey = Extract<ConfigKey, `preferences.${string}`>;
 export type GlobalKey = Exclude<ConfigKey, EndpointKey | PreferenceKey>;
-export type SecretKey = 'upstream.tokenFile' | 'idMapping.salt' | 'manager.password'
+export type SecretKey = 'upstream.tokenFile' | 'manager.password'
   | 'endpoints[].accessToken' | 'endpoints[].post.secret';
 /** Secret read replaces raw value, including configured token-file path. */
 export interface SecretState { configured: boolean }

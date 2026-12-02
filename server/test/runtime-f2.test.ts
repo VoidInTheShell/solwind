@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 import type { RuntimeOptions } from '../src/runtime/solwind.ts';
-import { startSolwind } from '../src/runtime/solwind.ts';
+import { startSolwind, nextManagedBackoffMs } from '../src/runtime/solwind.ts';
 import { ConfigStore } from '../src/config/store.ts';
 import type { ConfigStoreOptions } from '../src/config/store.ts';
 import { NativeClient } from '../src/native/client.ts';
@@ -223,4 +223,59 @@ test('C: composed get_version_info and about use package release version', async
   const login = await fetch(base + '/api/session/bootstrap', { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ bootstrapToken: token, password: 'fixture_password_12345' }) });
   const about = await fetch(base + '/api/about', { headers: { Cookie: login.headers.get('set-cookie')!.split(';')[0] } });
   assert.equal(((await about.json()) as { version: string }).version, version);
+});
+
+test('B9: managed crash-restart backoff doubles up to 30s and resets after 60s uptime', async t => {
+  assert.equal(nextManagedBackoffMs(0, 0), 1000);
+  assert.equal(nextManagedBackoffMs(1000, 5000), 2000);
+  assert.equal(nextManagedBackoffMs(2000, 5000), 4000);
+  assert.equal(nextManagedBackoffMs(16000, 5000), 30000);
+  assert.equal(nextManagedBackoffMs(30000, 5000), 30000);
+  assert.equal(nextManagedBackoffMs(30000, 60000), 1000);
+
+  const dir = mkdtempSync(join(tmpdir(), 'solwind-b9-'));
+  const fake = await createFakeAgentWechat();
+  const tokenFile = join(dir, 'token');
+  writeFileSync(tokenFile, fake.token, { mode: 0o600 });
+  let exited = false, launches = 0;
+  const logs: string[] = [];
+  const runtime = await startSolwind({
+    dataDir: dir,
+    allowEphemeralPorts: true,
+    managedBackoff: { minMs: 25, maxMs: 75, stableResetMs: 1600 },
+    log: line => logs.push(line.text),
+    startNative: async () => {
+      launches++;
+      exited = false;
+      return {
+        env: { WECHAT_URL: fake.url, WECHAT_TOKEN_FILE: tokenFile },
+        ready: Promise.resolve(),
+        inspect: () => ({ pid: 100 + launches, exited, stopping: false, exitCode: exited ? 1 : undefined }),
+        close: async () => {},
+      };
+    },
+    initialOverrides: {
+      'upstream.mode': 'managed', 'upstream.accountId': fake.accountId,
+      'manager.host': '127.0.0.1', 'manager.port': 0, 'upstream.statusIntervalMs': 1000,
+    },
+  });
+  t.after(async () => { await runtime.close(); await fake.close(); rmSync(dir, { recursive: true, force: true }); });
+  await until(() => launches === 1);
+  // Make refreshIdentity fail while exited by disconnecting fake status briefly or triggering via pollStatus:
+  // wait: fake server is up, so make native.status throw while exited!
+  const origStatus = runtime.native.status.bind(runtime.native);
+  runtime.native.status = async () => { if (exited) throw new Error('daemon_down'); return origStatus(); };
+  // Crash 1 -> 25ms backoff
+  exited = true;
+  await until(() => launches === 2, 3000);
+  assert.ok(logs.includes('daemon_restart_backoff 25ms'));
+  // Crash 2 quickly -> 50ms backoff
+  exited = true;
+  await until(() => launches === 3, 3000);
+  assert.ok(logs.includes('daemon_restart_backoff 50ms'));
+  // Stay up longer than stableResetMs (1600ms), then crash -> resets to 25ms
+  await new Promise(r => setTimeout(r, 1700));
+  exited = true;
+  await until(() => launches === 4, 3000);
+  assert.equal(logs.filter(l => l === 'daemon_restart_backoff 25ms').length, 2);
 });

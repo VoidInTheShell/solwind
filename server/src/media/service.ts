@@ -9,9 +9,9 @@ import { loadSource } from './source.ts';
 import { transcode } from './voice.ts';
 import type { VoiceFormat } from './voice.ts';
 export const defaultMediaConfig: GatewayConfig['media'] = {
-  proxy: { publicBaseUrl: '', tokenTtlSeconds: 3600, singleUse: false }, download: { when: 'before_push', readyTimeoutMs: 30000, maxBytes: 0 },
+  proxy: { publicBaseUrl: '', tokenTtlSeconds: 3600 }, download: { when: 'before_push', readyTimeoutMs: 30000, maxBytes: 0 },
   voice: { transcodeFormat: 'mp3', ffmpegPath: 'ffmpeg' }, fileUri: { allowedDirs: [] }, remote: { allowPrivateNetwork: true }, upload: { maxBytes: 0 },
-  image: { fileField: 'link' }, file: { urlInSegment: false }, video: { mode: 'token_url' }, cache: { maxBytes: 0 },
+  file: { urlInSegment: false }, video: { mode: 'token_url' }, sticker: { mode: 'image' },
 };
 interface Reference { messageId: string; kind: 'image' | 'voice' | 'video' | 'file'; format?: VoiceFormat }
 interface Token { ref: Reference; expires: number }
@@ -91,6 +91,9 @@ export class MediaService {
     return { file: url, url, base64: Buffer.from(content.bytes).toString('base64'), file_size: content.bytes.length, file_name: content.name };
   }
   async inbound(message: NativeMessage): Promise<MessageSegment[] | undefined> {
+    if (message.type === 47 && this.config.sticker?.mode === 'text_only') {
+      return [{ type: 'text', data: { text: '[表情]' } }];
+    }
     const kind = message.type === 3 || message.type === 47 ? 'image' : message.type === 34 ? 'voice' : message.type === 43 ? 'video' : message.type === 49 && message.appMessageType === 6 ? 'file' : undefined;
     if (!kind) return undefined;
     const ref: Reference = { messageId: message.id, kind, ...(kind === 'voice' ? { format: this.config.voice.transcodeFormat } : {}) };

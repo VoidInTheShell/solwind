@@ -172,3 +172,27 @@ test('file sources: missing configured dirs are skipped and gateway upload dirs 
   service.alwaysAllowedDirs = [uploads];
   assert.deepEqual(service.alwaysAllowedDirs, [uploads]);
 });
+
+test('B7: media.sticker.mode text_only skips sticker download and emits text placeholder', async () => {
+  let mediaCalls = 0;
+  let transferCalls = 0;
+  const native = fakeNative({
+    media: async () => { mediaCalls++; return { items: [{ id: 'sticker_asset', kind: 'sticker', state: 'available', contentType: 'image/gif', filename: 's.gif' }] }; },
+    transfer: async () => { transferCalls++; return { id: 't1', state: 'succeeded' }; },
+  });
+  const cfg = structuredClone(defaultMediaConfig);
+  cfg.proxy.publicBaseUrl = 'http://127.0.0.1:5088';
+  cfg.sticker.mode = 'text_only';
+  const service = new MediaService(native, cfg);
+  const stickerMsg = message({ id: 'msg_sticker', type: 47, body: '' });
+  const textSegs = await service.inbound(stickerMsg);
+  assert.deepEqual(textSegs, [{ type: 'text', data: { text: '[表情]' } }]);
+  assert.equal(mediaCalls, 0);
+  assert.equal(transferCalls, 0);
+
+  cfg.sticker.mode = 'image';
+  const imgSegs = await service.inbound(stickerMsg);
+  assert.equal(imgSegs?.length, 1);
+  assert.equal(imgSegs![0].type, 'image');
+  assert.equal(mediaCalls, 1);
+});

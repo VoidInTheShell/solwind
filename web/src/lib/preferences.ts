@@ -52,10 +52,7 @@ export function saveTheme(mode: ThemeMode) {
 export const applyTheme = (mode: ThemeMode) =>
   document.documentElement.classList.toggle("dark", mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches));
 
-/**
- * 实际生效的偏好。其余偏好键（主题色、密度、圆角、字体、动效、布局、轮询间隔、消息默认筛选等）
- * 尚未实现，设置页不显示，见 settings-tree.ts。
- */
+/** 面板界面偏好键（仅保存在当前浏览器 localStorage）。 */
 export const WIRED_PREFERENCES = [
   "preferences.appearance.mode",
   "preferences.appearance.timeFormat",

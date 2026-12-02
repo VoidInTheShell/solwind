@@ -1,5 +1,6 @@
 import type { StorePort, PanelStorePort, IdMapRow, MessageMapRow, SendIntentRow } from '../../../src/contract/store.ts';
 import type { NativePort, NativeMessage } from '../../../src/contract/native.ts';
+import { ALL_MESSAGE_KINDS } from '../../../src/config/store.ts';
 import type { EndpointConfig } from '../../../src/contract/config.ts';
 
 export function memoryStore() {
@@ -25,10 +26,10 @@ export const binding = { serverId: 'fixture_server', accountId: 'fixture_account
 export function endpoint(): EndpointConfig {
   // Only fields consumed by B1; other transport/config fields are irrelevant to these port tests.
   return { id: 'fixture_endpoint', messageFormat: 'array', reportSelfMessage: false, compat: { identity: 'solwind' }, policy: {
-    inbound: { privateEnabled: true, privateAllowlist: [], groupMode: 'all', groupAllowlist: [], groupBlocklist: [], userBlocklist: [], conversationTypes: ['T01', 'T02', 'T03'], groupAtSelfOnly: false, officialAccountAsNotice: false, systemAsNotice: false },
+    inbound: { privateEnabled: true, privateAllowlist: [], groupMode: 'all', groupAllowlist: [], groupBlocklist: [], userBlocklist: [], conversationTypes: ['T01', 'T02', 'T03'], groupAtSelfOnly: false, officialAccountAsNotice: false, systemAsNotice: false, forwardRecalls: true, forwardFriendRequests: true, messageTypes: [...ALL_MESSAGE_KINDS] },
     outbound: { targetScope: 'mapped_only', replyWindowSeconds: 3600 },
-    rateLimit: { perConversationPerMinute: 0, globalPerMinute: 0, burst: 5, onExceed: 'queue' },
-    actions: { send: true, deny: [], extraAllow: [] }, unsupportedSegment: 'reject',
+    rateLimit: { perConversationPerMinute: 0, globalPerMinute: 0, burst: 5, onExceed: 'queue', minIntervalMs: 0 },
+    actions: { send: true, deny: [] }, unsupportedSegment: 'reject',
   } } as EndpointConfig;
 }
 export function message(patch: Partial<NativeMessage> = {}): NativeMessage {

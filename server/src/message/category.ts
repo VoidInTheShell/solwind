@@ -35,6 +35,19 @@ export function classifyConversation(
   return 'T01';
 }
 
+const MESSAGE_TYPES: Record<number, string> = {
+  1: 'M01', 3: 'M02', 34: 'M03', 42: 'M04', 43: 'M05', 47: 'M06', 48: 'M07', 10000: 'M19', 10002: 'M20',
+};
+const APP_MESSAGE_TYPES: Record<number, string> = {
+  1: 'M08', 3: 'M09', 4: 'M09', 5: 'M09', 6: 'M10', 8: 'M11', 17: 'M12', 19: 'M13', 40: 'M14', 51: 'M15', 57: 'M16', 74: 'M17', 87: 'M18',
+};
+
+export function classifyMessageKind(message: { type: number; appMessageType?: number | null }): string {
+  return message.type === 49
+    ? (APP_MESSAGE_TYPES[message.appMessageType ?? 0] ?? 'M99')
+    : (MESSAGE_TYPES[message.type] ?? 'M99');
+}
+
 export function messageCategory(threadId: unknown, contact: { classification?: { category?: string | null } } | null = null) {
   if (typeof threadId !== 'string' || !threadId) return { category: 'other', categorySource: 'unknown' };
   if (isGroupThreadId(threadId)) {

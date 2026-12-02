@@ -244,6 +244,7 @@ export class OneBotDispatcher implements ActionDispatcher {
     const key = p.idempotency_key ?? randomUUID();
     if (!key || typeof key !== 'string') fail('invalid_idempotency_key', 'Provide a nonempty idempotency key.');
     const ids: number[] = [];
+    let sentFresh = false;
     for (const [index, part] of plan.parts.entries()) {
       const payload = JSON.stringify(part.request);
       const now = new Date().toISOString();
@@ -255,6 +256,14 @@ export class OneBotDispatcher implements ActionDispatcher {
       const row = store.beginSend(proposed);
       if (row.payload_hash !== proposed.payload_hash || row.state === 'conflict') fail('idempotency_conflict', 'This key already identifies another message.');
       if (row.state === 'accepted' && row.message_num !== null) { ids.push(row.message_num); continue; }
+      if (sentFresh) {
+        const currentEndpoint = this.options.config?.().endpoints.find(item => item.id === endpoint.id) ?? endpoint;
+        const gap = currentEndpoint.policy.rateLimit.minIntervalMs ?? 0;
+        if (gap > 0) {
+          const remaining = deadline - Date.now();
+          if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(gap, remaining)));
+        }
+      }
       const activeKey = `${endpoint.id}:${row.key}`;
       let work = this.active.get(activeKey);
       if (!work) {
@@ -303,7 +312,7 @@ export class OneBotDispatcher implements ActionDispatcher {
       await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
       clearTimeout(timer);
       const current = store.send(endpoint.id, key).find(r => r.key === row.key)!;
-      if (current.state === 'accepted' && current.message_num !== null) { ids.push(current.message_num); continue; }
+      if (current.state === 'accepted' && current.message_num !== null) { sentFresh = true; ids.push(current.message_num); continue; }
       if (current.state === 'conflict') fail('idempotency_conflict', 'This key already identifies another message.');
       if (current.state === 'failed' || current.state === 'cancelled') {
         if (current.error_code === 'rate_limit_exceeded') fail(current.error_code, 'The outbound send rate limit has been reached.', 1403);

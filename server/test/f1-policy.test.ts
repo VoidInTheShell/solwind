@@ -112,25 +112,25 @@ test('A4: an already queued send reads replacement config and hot reject mode', 
   assert.equal(f.posts(), 1);
 });
 
-test('A5: replied_only requires recent inbound, any remains mapped_only', async () => {
+test('A5: replied_only requires recent inbound, mapped_only still rejects unmapped IDs', async () => {
   const f = setup(); f.ep.policy.outbound.targetScope = 'replied_only';
   assert.equal((await f.send('fixture_key')).retcode, 1403);
   f.conversations.push({ native: 'wxid_fixture_friend', forward: 'default', last_inbound_at: new Date(Date.now() - 7200_000).toISOString() });
   assert.equal((await f.send('fixture_key')).retcode, 1403);
   f.conversations[0].last_inbound_at = new Date().toISOString();
   assert.equal((await f.send('fixture_key')).retcode, 0);
-  f.ep.policy.outbound.targetScope = 'any';
+  f.ep.policy.outbound.targetScope = 'mapped_only';
   assert.equal((await f.send('fixture_unknown', 42)).retcode, 1400);
 });
 
 test('A6: list comments are removed at config boundary, persisted/reloaded cleanly', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'fixture-f1-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = new ConfigStore({ dataDir: dir });
-  await config.createEndpoint({ 'endpoints[].id': 'fixture_endpoint', 'endpoints[].policy.inbound.groupAllowlist': [' fixture_group@chatroom # note', '# comment'], 'endpoints[].policy.inbound.groupBlocklist': ['fixture_block@chatroom # note'], 'endpoints[].policy.inbound.userBlocklist': [' wxid_fixture_block # note'], 'endpoints[].policy.actions.deny': [' delete_msg # note'], 'endpoints[].policy.actions.extraAllow': ['get_status # note'] });
+  await config.createEndpoint({ 'endpoints[].id': 'fixture_endpoint', 'endpoints[].policy.inbound.groupAllowlist': [' fixture_group@chatroom # note', '# comment'], 'endpoints[].policy.inbound.groupBlocklist': ['fixture_block@chatroom # note'], 'endpoints[].policy.inbound.userBlocklist': [' wxid_fixture_block # note'], 'endpoints[].policy.actions.deny': [' delete_msg # note'] });
   await config.patchGlobal(config.revision, { 'media.fileUri.allowedDirs': ['/tmp/fixture # directory'] });
   const tree = new ConfigStore({ dataDir: dir }).gatewayConfig(), policy = tree.endpoints[0].policy;
   assert.deepEqual(policy.inbound.groupAllowlist, ['fixture_group@chatroom']); assert.deepEqual(policy.inbound.groupBlocklist, ['fixture_block@chatroom']);
-  assert.deepEqual(policy.inbound.userBlocklist, ['wxid_fixture_block']); assert.deepEqual(policy.actions.deny, ['delete_msg']); assert.deepEqual(policy.actions.extraAllow, ['get_status']);
+  assert.deepEqual(policy.inbound.userBlocklist, ['wxid_fixture_block']); assert.deepEqual(policy.actions.deny, ['delete_msg']);
   assert.deepEqual(tree.media.fileUri.allowedDirs, ['/tmp/fixture']);
 });
 
@@ -171,4 +171,119 @@ test('B8: filtered delivery persists in same transaction before ACK and replay d
 
 test('C: file URL and record capability calls have canonical runtime logging names', () => {
   for (const name of ['get_private_file_url', 'get_group_file_url', 'can_send_record']) assert.equal(DEBUG_ACTIONS.find(action => action.name === name)?.name, name);
+});
+
+test('B1: messageTypes filters per endpoint without affecting other endpoints', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fixture-b1-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new ContractStore({ path: join(dir, 'store.sqlite') }); t.after(() => store.close()); store.bind(binding);
+  const epFiltered = endpoint(); epFiltered.id = 'ep_text_only'; epFiltered.enabled = true;
+  epFiltered.outbox = { maxMB: 16, onFull: 'drop_oldest', whileDisabled: 'skip' };
+  epFiltered.policy.inbound.messageTypes = ['M01'];
+  const epAll = endpoint(); epAll.id = 'ep_all'; epAll.enabled = true;
+  epAll.outbox = { maxMB: 16, onFull: 'drop_oldest', whileDisabled: 'skip' };
+  const msgs = new Map([
+    ['msg_text', message({ id: 'msg_text', type: 1, body: 'hello' })],
+    ['msg_img', message({ id: 'msg_img', type: 3, body: '' })],
+  ]);
+  const native = fakeNative({
+    message: async id => msgs.get(id)!,
+    ack: async () => {},
+  });
+  const intake = new Intake({
+    dbId: 'fixture', store, native, converter: new TextEventConverter(native, store, binding),
+    endpoints: () => [epFiltered, epAll], newestCursor: async () => '0', stream: async function* () {}, reconnectBackoffMs: [10],
+  });
+  await intake.accept({ kind: 'message.committed', cursor: '1', createdAt: new Date().toISOString(), data: { messageId: 'msg_text', threadId: 'wxid_fixture_friend', origin: 'live', direction: 'incoming' } });
+  await intake.accept({ kind: 'message.committed', cursor: '2', createdAt: new Date().toISOString(), data: { messageId: 'msg_img', threadId: 'wxid_fixture_friend', origin: 'live', direction: 'incoming' } });
+  assert.equal(store.pending('ep_text_only', 10).length, 1);
+  assert.equal(store.pending('ep_all', 10).length, 2);
+  assert.equal(store.deliveries(binding.accountId, 'msg_img').find(d => d.endpoint_id === 'ep_text_only')?.state, 'filtered');
+});
+
+test('B3: forwardRecalls and forwardFriendRequests gate recall and friend request events per endpoint', async () => {
+  const f = setup();
+  const converter = new TextEventConverter(f.native, f.store, binding);
+  const recallNum = f.store.message(binding.accountId, 'fixture_msg', { threadId: 'wxid_fixture_friend', serverId: '999' });
+  const recallPrepared = {
+    event: { kind: 'message.recalled' as const, cursor: '2', createdAt: new Date().toISOString(), data: { messageId: 'fixture_msg', threadId: 'wxid_fixture_friend', serverId: '999' } },
+    recalled: recallNum,
+    message: message({ id: 'fixture_msg', serverId: '999' }),
+  };
+  assert.equal(converter.convert(recallPrepared, f.ep).length, 1);
+  f.ep.policy.inbound.forwardRecalls = false;
+  assert.equal(converter.convert(recallPrepared, f.ep).length, 0);
+
+  const reqPrepared = {
+    event: { kind: 'friend_request.updated' as const, cursor: '3', createdAt: new Date().toISOString(), data: { requestId: 'req_1' } },
+    friendRequest: { id: 'req_1', version: '1', direction: 'incoming' as const, actionable: true, peerId: 'wxid_fixture_new', message: 'hi' } as never,
+  };
+  assert.equal(converter.convert(reqPrepared, f.ep).length, 1);
+  f.ep.policy.inbound.forwardFriendRequests = false;
+  assert.equal(converter.convert(reqPrepared, f.ep).length, 0);
+});
+
+test('B5: minIntervalMs delays consecutive split parts of a send request', async () => {
+  const memory = memoryStore(), ep = endpoint();
+  ep.policy.rateLimit.minIntervalMs = 40;
+  const config = { features: { groupAdmin: true }, policy: { instanceRateLimitPerMinute: 0 }, endpoints: [ep] } as GatewayConfig;
+  const sendTimes: number[] = [];
+  let seq = 0;
+  const native = fakeNative({
+    send: async () => {
+      sendTimes.push(Date.now());
+      return { id: `fixture_send_${++seq}`, accountId: binding.accountId, state: 'accepted', localMessageId: `fixture_out_${seq}`, serverId: null, destination: 'wxid_fixture_friend', clientId: null, createdAt: '', errorCode: null };
+    },
+  });
+  const dispatcher = new OneBotDispatcher({ store: memory.store, binding, native, endpoint: () => ep, panelEndpoint: ep, sendTimeoutMs: 2000, config: () => config });
+  const user_id = memory.store.peer('user', 'wxid_fixture_friend').num;
+  const res = await dispatcher.invoke({
+    action: 'send_private_msg',
+    params: {
+      user_id,
+      idempotency_key: 'fixture_split_gap',
+      message: [
+        { type: 'text', data: { text: 'part one' } },
+        { type: 'share', data: { url: 'https://example.com', title: 'Example' } },
+        { type: 'text', data: { text: 'part three' } },
+      ],
+    },
+  }, { kind: 'endpoint', endpointId: ep.id });
+  assert.equal(res.retcode, 0);
+  assert.equal(sendTimes.length, 3);
+  assert.ok(sendTimes[1] - sendTimes[0] >= 30, `expected >=30ms gap between part 0 and 1, got ${sendTimes[1] - sendTimes[0]}ms`);
+  assert.ok(sendTimes[2] - sendTimes[1] >= 30, `expected >=30ms gap between part 1 and 2, got ${sendTimes[2] - sendTimes[1]}ms`);
+});
+
+test('B10: officialAccountAsNotice and systemAsNotice work without ticking T04/T05 in conversationTypes', async () => {
+  const f = setup();
+  const converter = new TextEventConverter(f.native, f.store, binding);
+  // Default conversationTypes has T01/T02/T03 only; also disable privateEnabled to ensure T04/T05 aren't blocked by private filter.
+  f.ep.policy.inbound.conversationTypes = ['T01', 'T02', 'T03'];
+  f.ep.policy.inbound.privateEnabled = false;
+
+  const oaPrepared = {
+    event,
+    message: message({ id: 'msg_oa', threadId: 'gh_fixture_official', senderId: 'gh_fixture_official' }),
+    contact: { id: 'gh_fixture_official', classification: { category: 'business', namespace: 'official' } } as never,
+  };
+  const sysPrepared = {
+    event,
+    message: message({ id: 'msg_sys', threadId: 'filehelper', senderId: 'filehelper' }),
+    contact: { id: 'filehelper', classification: { category: 'system', namespace: 'system' } } as never,
+  };
+
+  assert.equal(converter.convert(oaPrepared, f.ep).length, 0);
+  assert.equal(converter.convert(sysPrepared, f.ep).length, 0);
+
+  f.ep.policy.inbound.officialAccountAsNotice = true;
+  const oaEvents = converter.convert(oaPrepared, f.ep);
+  assert.equal(oaEvents.length, 1);
+  assert.equal(oaEvents[0].post_type, 'notice');
+  assert.equal('notice_type' in oaEvents[0] && oaEvents[0].notice_type, 'wechat_official_message');
+
+  f.ep.policy.inbound.systemAsNotice = true;
+  const sysEvents = converter.convert(sysPrepared, f.ep);
+  assert.equal(sysEvents.length, 1);
+  assert.equal(sysEvents[0].post_type, 'notice');
+  assert.equal('notice_type' in sysEvents[0] && sysEvents[0].notice_type, 'wechat_system');
 });

@@ -1,302 +1,229 @@
 /** Canonical key spelling: web/src/lib/config-schema.ts. Resolved values after config-load validation.
- * Lists use arrays even where the MVP default is a human-readable label. Secrets are write-only in panel DTOs.
- * The schema exposes future/unsupported choices too; presence here is not permission to implement them.
+ * Lists use arrays even where the default is a human-readable label. Secrets are write-only in panel DTOs.
  */
 export interface ConfigValues {
-  /** 上游运行模式; global; restart; P1. */
+  /** 微信服务运行方式; global; restart. */
   "upstream.mode": "managed" | "headless";
-  /** 上游 daemon 地址; global; restart; P1. */
+  /** 外部微信服务地址; global; restart. */
   "upstream.url": string;
-  /** 微信账号 ID; global; restart; P1; 1..256 字节，无空白/斜杠. */
+  /** 外部服务账号标识; global; restart; 1..256 字节，无空白/斜杠. */
   "upstream.accountId": string;
-  /** 上游 token 文件; global; restart; P1. */
+  /** 外部服务访问密钥文件; global; restart. */
   "upstream.tokenFile": string;
-  /** 上游 token 需要的 scope; global; readonly; P1. */
+  /** 微信服务所需权限; global; readonly. */
   "upstream.requiredScopes": string[];
-  /** 上游自定义 CA 证书; global; restart; P2. */
-  "upstream.caCertFile": string;
-  /** 上游请求超时(ms); global; hot; P1; 1..120000. */
+  /** 普通查询超时（毫秒）; global; hot; 1..120000. */
   "upstream.requestTimeoutMs": number;
-  /** 上游发送超时(ms); global; hot; P1; 1..120000. */
+  /** 消息发送等待超时（毫秒）; global; hot; 1..120000. */
   "upstream.sendTimeoutMs": number;
-  /** 账号状态巡检间隔(ms); global; hot; P1; 1000..120000. */
+  /** 在线状态检查间隔（毫秒）; global; hot; 1000..120000. */
   "upstream.statusIntervalMs": number;
-  /** 事件流重连退避(ms); global; hot; P2. */
+  /** 消息通道重连间隔（毫秒）; global; hot. */
   "upstream.sse.reconnectBackoffMs": string;
-  /** 上游消费者名称; global; restart; P1; 安全 slug. */
+  /** 消息读取标识名; global; restart. */
   "upstream.consumerName": string;
-  /** 内置 daemon 可执行文件; global; restart; P2. */
+  /** 内置客户端程序路径; global; restart. */
   "upstream.managed.executable": string;
-  /** 内置 daemon 数据目录; global; readonly; P1. */
+  /** 内置客户端数据目录; global; readonly. */
   "upstream.managed.dataDir": string;
-  /** 内置 daemon 监听地址; global; readonly; P1. */
+  /** 内置客户端内部地址; global; readonly. */
   "upstream.managed.listen": string;
-  /** daemon 启动时自动连接账号; global; hot; P2. */
-  "upstream.autoConnect": boolean;
-  /** 登录方式; global; hot; P1. */
+  /** 登录方式; global; hot. */
   "upstream.login.strategy": "auto" | "saved-device" | "qr";
-  /** 登录等待超时(s); global; hot; P1; 10..900. */
+  /** 扫码登录等待超时（秒）; global; hot; 10..900. */
   "upstream.login.timeoutSeconds": number;
-  /** 登录设备名; global; hot; P1; 1..100 字符. */
+  /** 手机端显示的设备名; global; hot; 1..100 字符. */
   "upstream.login.computerName": string;
-  /** 二维码过期刷新方式; global; hot; P1. */
+  /** 二维码过期刷新方式; global; hot. */
   "upstream.login.qrRefreshMode": "auto" | "manual";
-  /** 二维码最多自动刷新次数; global; hot; P1; 0..3. */
+  /** 二维码最多自动刷新次数; global; hot; 0..3. */
   "upstream.login.maxRefreshes": number;
-  /** 上游自动下载大小上限; global; hot; P2; 0..536870912. */
-  "upstream.accountSettings.autoDownloadMaxBytes": number;
-  /** 自动标记已读; global; hot; P3. */
-  "upstream.readPolicy": "off" | "on_inbound" | "on_reply";
-  /** 微信在线后自动启动网关; global; hot; P1. */
+  /** 允许网关收发消息; global; hot. */
   "gateway.autoStart": boolean;
-  /** 启用群管理能力; global; restart; P2. */
+  /** 允许使用群管理功能（总开关）; global; restart. */
   "features.groupAdmin": boolean;
-  /** 端点 ID; endpoint; readonly; P1; ≤64 ASCII，[A-Za-z0-9][A-Za-z0-9_.-]*. */
+  /** 端点编号; endpoint; readonly. */
   "endpoints[].id": string;
-  /** 端点名称; endpoint; hot; P1; 1..128 字节. */
+  /** 端点名称; endpoint; hot; 1..128 字节. */
   "endpoints[].name": string;
-  /** 端点类型; endpoint; readonly; P1. */
+  /** 端点类型; endpoint; readonly. */
   "endpoints[].type": "httpServer" | "httpPost" | "wsServer" | "wsClient";
-  /** 启用; endpoint; hot; P1. */
+  /** 启用此端点; endpoint; hot. */
   "endpoints[].enabled": boolean;
-  /** 监听地址; endpoint; restart; P1. */
+  /** 监听地址; endpoint; restart. */
   "endpoints[].host": "127.0.0.1" | "::1" | "0.0.0.0";
-  /** 监听端口; endpoint; restart; P1; 1..65535. */
+  /** 监听端口; endpoint; restart; 1..65535. */
   "endpoints[].port": number;
-  /** 路径; endpoint; restart; P1; 规范化 pathname，无 query/hash/... */
+  /** 访问路径; endpoint; restart. */
   "endpoints[].path": string;
-  /** 目标 URL; endpoint; restart; P1. */
+  /** 机器人接收地址; endpoint; restart. */
   "endpoints[].url": string;
-  /** 访问令牌; endpoint; hot; P1. */
+  /** 访问令牌; endpoint; hot. */
   "endpoints[].accessToken": string;
-  /** 允许 ?access_token= 鉴权; endpoint; hot; P2. */
+  /** 允许在网址参数里传令牌; endpoint; hot. */
   "endpoints[].allowQueryToken": boolean;
-  /** 消息格式; endpoint; hot; P1. */
+  /** 消息上报格式; endpoint; hot. */
   "endpoints[].messageFormat": "array" | "string";
-  /** 上报自身消息; endpoint; hot; P2. */
+  /** 上报自己发出的消息; endpoint; hot. */
   "endpoints[].reportSelfMessage": boolean;
-  /** 心跳间隔(ms); endpoint; hot; P1; 0 或 1000..120000. */
+  /** 心跳发送间隔（毫秒）; endpoint; hot; 0 或 1000..120000. */
   "endpoints[].heartbeatIntervalMs": number;
-  /** 重连间隔(ms); endpoint; hot; P1; 1000..60000. */
+  /** 断线重连间隔（毫秒）; endpoint; hot; 1000..60000. */
   "endpoints[].reconnectIntervalMs": number;
-  /** 调试模式; endpoint; hot; P2. */
-  "endpoints[].debug": boolean;
-  /** WS 角色; endpoint; restart; P1. */
+  /** 连接用途; endpoint; restart. */
   "endpoints[].role": "Universal" | "Api" | "Event";
-  /** HTTP 服务同时接受 WS; endpoint; restart; P1. */
+  /** 同端口支持 WebSocket; endpoint; restart. */
   "endpoints[].enableWebSocket": boolean;
-  /** HTTP 服务提供 SSE 事件; endpoint; restart; P3. */
-  "endpoints[].enableSse": boolean;
-  /** 单帧/请求体上限(bytes); endpoint; restart; P1; 0=自动..media.upload.maxBytes*1.4. */
+  /** 单次请求体上限（MB）; endpoint; restart; 0=自动. */
   "endpoints[].maxPayloadBytes": number;
-  /** 最大并发连接数; endpoint; restart; P2; 1..256. */
+  /** 最大同时连接数; endpoint; restart; 1..256. */
   "endpoints[].maxConnections": number;
-  /** 上报超时(ms); endpoint; hot; P1; 100..120000. */
+  /** HTTP 推送超时（毫秒）; endpoint; hot; 100..120000. */
   "endpoints[].post.timeoutMs": number;
-  /** 上报签名密钥(HMAC); endpoint; hot; P1. */
+  /** 推送签名密钥; endpoint; hot. */
   "endpoints[].post.secret": string;
-  /** 处理上报响应快速操作; endpoint; hot; P3. */
-  "endpoints[].post.quickOperation": boolean;
-  /** 队列占用上限（MB）; endpoint; hot; P1; 16..10240. */
+  /** 离线缓存上限（MB）; endpoint; hot; 16..10240. */
   "endpoints[].outbox.maxMB": number;
-  /** 队列满了怎么办; endpoint; hot; P1. */
+  /** 离线缓存满了怎么处理; endpoint; hot. */
   "endpoints[].outbox.onFull": "pause_endpoint" | "drop_oldest" | "drop_new";
-  /** 停用期间是否继续存消息; endpoint; hot; P1. */
+  /** 停用期间是否暂存消息; endpoint; hot. */
   "endpoints[].outbox.whileDisabled": "skip" | "keep";
-  /** 对上游展示的身份; endpoint; hot; P1. */
+  /** 对外声明的网关身份; endpoint; hot. */
   "endpoints[].compat.identity": "solwind" | "snowluma" | "napcat";
-  /** 该端点语音输出格式覆盖; endpoint; hot; P2. */
+  /** 单独指定语音格式; endpoint; hot. */
   "endpoints[].compat.voiceFormat": "inherit" | "mp3" | "wav" | "raw" | "amr" | "ogg";
-  /** 转发私聊(T01); endpoint; hot; P1. */
+  /** 接收私聊消息; endpoint; hot. */
   "endpoints[].policy.inbound.privateEnabled": boolean;
-  /** 群过滤模式; endpoint; hot; P1. */
-  "endpoints[].policy.inbound.groupMode": "all" | "allowlist" | "blocklist" | "none";
-  /** 群白名单; endpoint; hot; P1. */
-  "endpoints[].policy.inbound.groupAllowlist": string[];
-  /** 群黑名单; endpoint; hot; P1. */
-  "endpoints[].policy.inbound.groupBlocklist": string[];
-  /** 用户黑名单; endpoint; hot; P2. */
-  /** 私聊白名单; endpoint; hot; P1. Empty = all private chats (subject to privateEnabled). */
+  /** 私聊白名单; endpoint; hot. */
   "endpoints[].policy.inbound.privateAllowlist": string[];
+  /** 群消息过滤方式; endpoint; hot. */
+  "endpoints[].policy.inbound.groupMode": "all" | "allowlist" | "blocklist" | "none";
+  /** 群白名单; endpoint; hot. */
+  "endpoints[].policy.inbound.groupAllowlist": string[];
+  /** 群黑名单; endpoint; hot. */
+  "endpoints[].policy.inbound.groupBlocklist": string[];
+  /** 屏蔽的用户名单; endpoint; hot. */
   "endpoints[].policy.inbound.userBlocklist": string[];
-  /** 转发的会话类型; endpoint; hot; P1. */
+  /** 允许转发的会话类别; endpoint; hot. */
   "endpoints[].policy.inbound.conversationTypes": ("T01" | "T02" | "T03" | "T04" | "T05")[];
-  /** 公众号消息以 notice 转发(T04); endpoint; hot; P1. */
+  /** 转发公众号消息（作为通知）; endpoint; hot. */
   "endpoints[].policy.inbound.officialAccountAsNotice": boolean;
-  /** 系统会话以 notice 转发(T05); endpoint; hot; P1. */
+  /** 转发系统会话（作为通知）; endpoint; hot. */
   "endpoints[].policy.inbound.systemAsNotice": boolean;
-  /** 群消息仅转发@自己; endpoint; hot; P1. */
+  /** 群聊仅转发 @ 我的消息; endpoint; hot. */
   "endpoints[].policy.inbound.groupAtSelfOnly": boolean;
-  /** 转发的消息类型; endpoint; hot; P2. */
+  /** 转发消息撤回通知; endpoint; hot. */
+  "endpoints[].policy.inbound.forwardRecalls": boolean;
+  /** 转发新的好友申请; endpoint; hot. */
+  "endpoints[].policy.inbound.forwardFriendRequests": boolean;
+  /** 允许转发的消息类型; endpoint; hot. */
   "endpoints[].policy.inbound.messageTypes": string[];
-  /** 转发的对端类型; endpoint; hot; P3. */
-  "endpoints[].policy.inbound.peerTypes": string[];
-  /** 转发的事件类型(notice/request); endpoint; hot; P2. */
-  "endpoints[].policy.inbound.eventTypes": string[];
-  /** 无法转换的入站消息; endpoint; hot; P2. */
-  "endpoints[].policy.inbound.unsupportedMessage": "notice" | "placeholder_text" | "drop";
-  /** 出站目标限制; endpoint; hot; P1. */
-  "endpoints[].policy.outbound.targetScope": "any" | "mapped_only" | "replied_only";
-  /** 仅回复模式的时间窗口(s); endpoint; hot; P2; 60..2592000. */
+  /** 允许发送的对象范围; endpoint; hot. */
+  "endpoints[].policy.outbound.targetScope": "mapped_only" | "replied_only";
+  /** 允许回复的时间窗口（秒）; endpoint; hot; 60..2592000. */
   "endpoints[].policy.outbound.replyWindowSeconds": number;
-  /** 允许发送类 action; endpoint; hot; P1. */
+  /** 允许发送消息; endpoint; hot. */
   "endpoints[].policy.actions.send": boolean;
-  /** 允许撤回(delete_msg); endpoint; hot; P2. */
+  /** 允许撤回消息; endpoint; hot. */
   "endpoints[].policy.actions.recall": boolean;
-  /** 允许群管理 action; endpoint; hot; P2. */
+  /** 允许群管理操作; endpoint; hot. */
   "endpoints[].policy.actions.groupAdmin": boolean;
-  /** 允许处理好友申请; endpoint; hot; P2. */
+  /** 允许自动通过好友申请; endpoint; hot. */
   "endpoints[].policy.actions.friendRequest": boolean;
-  /** 额外允许的 action; endpoint; hot; P2. */
-  "endpoints[].policy.actions.extraAllow": string[];
-  /** 强制禁止的 action; endpoint; hot; P3. */
+  /** 禁止调用的接口名单; endpoint; hot. */
   "endpoints[].policy.actions.deny": string[];
-  /** 每会话发送限速(条/分); endpoint; hot; P1; 0(不限)..600. */
+  /** 单个聊天发送限速（条/分钟）; endpoint; hot; 0..600. */
   "endpoints[].policy.rateLimit.perConversationPerMinute": number;
-  /** 端点全局发送限速(条/分); endpoint; hot; P1; 0(不限)..3000. */
+  /** 此端点总发送限速（条/分钟）; endpoint; hot; 0..3000. */
   "endpoints[].policy.rateLimit.globalPerMinute": number;
-  /** 限速突发容量; endpoint; hot; P2; 1..50. */
+  /** 允许连续突发的条数; endpoint; hot; 1..50. */
   "endpoints[].policy.rateLimit.burst": number;
-  /** 超限处理; endpoint; hot; P2. */
+  /** 超过限速时的处理; endpoint; hot. */
   "endpoints[].policy.rateLimit.onExceed": "reject" | "queue";
-  /** 出站不支持消息段处理; endpoint; hot; P1. */
+  /** 拆条发送最小间隔（毫秒）; endpoint; hot; 0..10000. */
+  "endpoints[].policy.rateLimit.minIntervalMs": number;
+  /** 发送不支持内容时的处理; endpoint; hot. */
   "endpoints[].policy.unsupportedSegment": "reject" | "drop";
-  /** 实例总发送限速(条/分); global; hot; P2; 0(不限)..3000. */
+  /** 全实例总发送限速（条/分钟）; global; hot; 0..3000. */
   "policy.instanceRateLimitPerMinute": number;
-  /** ID 映射算法; global; readonly; P1. */
-  "idMapping.scheme": "hash_persist";
-  /** 用户/群 ID 范围; global; readonly; P1. */
-  "idMapping.range": string;
-  /** 映射哈希盐; global; readonly; P1. */
-  "idMapping.salt": string;
-  /** 消息编号保留期（天）; global; hot; P1; 1..365. */
+  /** 消息编号保留天数（天）; global; hot; 1..365. */
   "idMapping.messageRetentionDays": number;
-  /** 数据目录; global; restart; P1. */
+  /** 数据目录; global; readonly. */
   "storage.dataDir": string;
-  /** 数据库文件; global; readonly; P1. */
+  /** 数据库文件路径; global; readonly. */
   "storage.databasePath": string;
-  /** 媒体对外地址; global; hot; P1. */
+  /** 媒体文件访问地址; global; hot. */
   "media.proxy.publicBaseUrl": string;
-  /** 媒体令牌有效期(s); global; hot; P1; 30..86400. */
+  /** 媒体链接有效期（秒）; global; hot; 30..86400. */
   "media.proxy.tokenTtlSeconds": number;
-  /** 链接只能打开一次; global; hot; P1. */
-  "media.proxy.singleUse": boolean;
-  /** 什么时候下载媒体; global; hot; P1. */
+  /** 媒体下载时机; global; hot. */
   "media.download.when": "before_push" | "on_request";
-  /** 等待下载完成（毫秒）; global; hot; P1; 1000..300000. */
+  /** 媒体下载等待超时（毫秒）; global; hot; 1000..300000. */
   "media.download.readyTimeoutMs": number;
-  /** 代理下载大小上限; global; hot; P2; 0..536870912. */
+  /** 接收媒体大小上限（MB）; global; hot; 0..536870912. */
   "media.download.maxBytes": number;
-  /** 语音默认格式; global; hot; P1. */
+  /** 收到语音的转换格式; global; hot. */
   "media.voice.transcodeFormat": "mp3" | "wav" | "ogg" | "amr" | "raw";
-  /** 转码工具路径; global; restart; P3. */
+  /** 音频转码工具路径; global; restart. */
   "media.voice.ffmpegPath": string;
-  /** file:// 允许目录; global; hot; P1. */
+  /** 允许发送的本地目录; global; hot. */
   "media.fileUri.allowedDirs": string[];
-  /** 允许拉取内网 URL; global; hot; P2. */
+  /** 允许从内网网址下载待发媒体; global; hot. */
   "media.remote.allowPrivateNetwork": boolean;
-  /** 出站上传大小上限; global; hot; P1; 0=跟随上游..上游各类型上限. */
+  /** 发送媒体大小上限（MB）; global; hot; 0=跟随上游. */
   "media.upload.maxBytes": number;
-  /** 图片消息段的 file 字段; global; hot; P1. */
-  "media.image.fileField": "link" | "name";
-  /** 文件消息直接带下载链接; global; hot; P1. */
+  /** 文件消息直接附带下载链接; global; hot. */
   "media.file.urlInSegment": boolean;
-  /** 视频怎么交给后端; global; hot; P1. */
+  /** 收到视频的处理方式; global; hot. */
   "media.video.mode": "token_url" | "text_only";
-  /** 媒体缓存上限; global; hot; P3. */
-  "media.cache.maxBytes": number;
-  /** 首次启动游标; global; restart; P1. */
+  /** 收到微信表情包的处理方式; global; hot. */
+  "media.sticker.mode": "image" | "text_only";
+  /** 首次启动的消息起点; global; restart. */
   "reliability.initialCursor": "zero" | "newest";
-  /** 游标过期处理; global; readonly; P1. */
-  "reliability.onCursorExpired": "halt_inbound";
-  /** 人工确认后跳到最新; global; hot; P1. */
-  "reliability.resumeFromNewestAction": boolean;
-  /** 不确定发送返回码; global; readonly; P1. */
-  "reliability.uncertainSendRetcode": number;
-  /** 发送意图保留期(天); global; hot; P2; 1..90. */
+  /** 发送记录保留天数（天）; global; hot; 1..90. */
   "reliability.sendIntentRetentionDays": number;
-  /** 上报尝试账本保留期(天); global; hot; P2; 1..90. */
+  /** 投递与端点日志保留天数（天）; global; hot; 1..90. */
   "reliability.postAttemptRetentionDays": number;
-  /** 上游 ack 时机; global; readonly; P1. */
-  "reliability.upstreamAckAfter": "all_outboxes_persisted";
-  /** 管理监听地址; global; restart; P1. */
+  /** 面板监听地址; global; restart. */
   "manager.host": "127.0.0.1" | "::1" | "0.0.0.0";
-  /** 管理端口; global; restart; P1; 1..65535. */
+  /** 面板与媒体端口; global; restart; 1..65535. */
   "manager.port": number;
-  /** 允许的 Host/Origin; global; hot; P2. */
+  /** 允许访问面板的域名或地址; global; hot. */
   "manager.allowedHosts": string[];
-  /** 信任反向代理头; global; restart; P3. */
-  "manager.trustProxy": boolean;
-  /** 管理密码; global; hot; P1; ≥12 字符. */
+  /** 管理密码; global; hot; ≥12 字符. */
   "manager.password": string;
-  /** 首次初始化令牌文件; global; restart; P1. */
+  /** 首次初始化令牌位置; global; readonly. */
   "manager.bootstrapTokenFile": string;
-  /** 会话空闲超时(分); global; hot; P2; 5..1440. */
+  /** 无操作自动退出时间（分钟）; global; hot; 5..1440. */
   "manager.session.idleMinutes": number;
-  /** 会话绝对时长(时); global; hot; P2; 1..720. */
+  /** 登录最长有效时间（小时）; global; hot; 1..720. */
   "manager.session.absoluteHours": number;
-  /** 登录失败限流; global; readonly; P2. */
-  "manager.loginThrottle": string;
-  /** 运行日志级别; global; hot; P1. */
+  /** 运行日志级别; global; hot. */
   "manager.logLevel": "debug" | "info" | "warn" | "error";
-  /** 运行日志保留条数; global; hot; P1; 100..5000. */
+  /** 运行日志保留条数; global; hot; 100..5000. */
   "manager.logMaxEntries": number;
-  /** 记录消息日志; global; hot; P1. */
+  /** 在面板记录消息流水; global; hot. */
   "messageLog.enabled": boolean;
-  /** 消息日志保留条数; global; hot; P1; 50..10000. */
+  /** 消息流水最多保留条数; global; hot; 50..10000. */
   "messageLog.maxEntries": number;
-  /** 消息日志落盘; global; hot; P2. */
+  /** 消息流水保存到硬盘; global; hot. */
   "messageLog.persist": boolean;
-  /** 记录消息正文; global; hot; P2. */
+  /** 记录聊天正文内容; global; hot. */
   "messageLog.includeBody": boolean;
-  /** 记录出站消息; global; hot; P1. */
+  /** 同时记录发出的消息; global; hot. */
   "messageLog.recordOutbound": boolean;
-  /** 界面轮询间隔(s); preference; hot; P1; 0..60. */
-  "preferences.pollIntervalSeconds": number;
-  /** 显示模式; preference; hot; P1. */
+  /** 主题模式; preference; hot. */
   "preferences.appearance.mode": "light" | "dark" | "system";
-  /** 强调色; preference; hot; P2; #RRGGBB. */
-  "preferences.appearance.accent": string;
-  /** 侧栏样式; preference; hot; P3. */
-  "preferences.appearance.sidebarStyle": "panel" | "follow" | "accent";
-  /** 显示密度; preference; hot; P2. */
-  "preferences.appearance.density": "cozy" | "compact";
-  /** 圆角(px); preference; hot; P3; 0..24. */
-  "preferences.appearance.radius": number;
-  /** 界面缩放; preference; hot; P3; 0.9..1.2. */
-  "preferences.appearance.scale": string;
-  /** 界面/等宽字体; preference; hot; P3. */
-  "preferences.appearance.fonts": "system" | "inter" | "serif" | "mono";
-  /** 动效; preference; hot; P2. */
-  "preferences.appearance.motion": "normal" | "reduce" | "off";
-  /** 高对比模式; preference; hot; P3. */
-  "preferences.appearance.highContrast": boolean;
-  /** 背景; preference; hot; P3. */
-  "preferences.appearance.background": "none" | "solid" | "gradient";
-  /** 时制; preference; hot; P2. */
+  /** 时间格式; preference; hot. */
   "preferences.appearance.timeFormat": "12h" | "24h";
-  /** 总览部件与顺序; preference; hot; P2. */
-  "preferences.layout.overviewWidgets": string[];
-  /** 导航项显示; preference; hot; P3. */
-  "preferences.layout.navItems": string[];
-  /** 默认页面; preference; hot; P3. */
+  /** 打开面板时的默认页面; preference; hot. */
   "preferences.layout.defaultRoute": "overview" | "wechat" | "endpoints" | "messages" | "logs" | "settings";
-  /** 运行日志显示级别; preference; hot; P1. */
+  /** 运行日志默认显示级别; preference; hot. */
   "preferences.logs.levels": ("debug" | "info" | "warn" | "error")[];
-  /** 日志自动滚动/换行; preference; hot; P3. */
+  /** 日志默认自动换行并跟随最新; preference; hot. */
   "preferences.logs.autoScrollWrap": boolean;
-  /** 消息日志自动刷新; preference; hot; P1. */
+  /** 消息页默认自动刷新; preference; hot. */
   "preferences.messageLog.autoRefresh": boolean;
-  /** 消息日志按会话类型筛选; preference; hot; P1. */
-  "preferences.messageLog.filter.conversationTypes": ("T01" | "T02" | "T03" | "T04" | "T05")[];
-  /** 消息日志按消息类型筛选; preference; hot; P2. */
-  "preferences.messageLog.filter.messageTypes": string[];
-  /** 消息日志按事件类型筛选; preference; hot; P2. */
-  "preferences.messageLog.filter.eventTypes": string[];
-  /** 消息日志方向/结果筛选; preference; hot; P2. */
-  "preferences.messageLog.filter.direction": string[];
-  /** 消息日志按端点筛选; preference; hot; P2. */
-  "preferences.messageLog.filter.endpoint": string[];
 }
 export type ConfigKey = keyof ConfigValues;
 /** Resolved tree; leaves reference ConfigValues so path and value parity can be checked. */
@@ -307,7 +234,6 @@ export type ConfigTree = {
     accountId: ConfigValues["upstream.accountId"];
     tokenFile: ConfigValues["upstream.tokenFile"];
     requiredScopes: ConfigValues["upstream.requiredScopes"];
-    caCertFile: ConfigValues["upstream.caCertFile"];
     requestTimeoutMs: ConfigValues["upstream.requestTimeoutMs"];
     sendTimeoutMs: ConfigValues["upstream.sendTimeoutMs"];
     statusIntervalMs: ConfigValues["upstream.statusIntervalMs"];
@@ -320,7 +246,6 @@ export type ConfigTree = {
       dataDir: ConfigValues["upstream.managed.dataDir"];
       listen: ConfigValues["upstream.managed.listen"];
     };
-    autoConnect: ConfigValues["upstream.autoConnect"];
     login: {
       strategy: ConfigValues["upstream.login.strategy"];
       timeoutSeconds: ConfigValues["upstream.login.timeoutSeconds"];
@@ -328,10 +253,6 @@ export type ConfigTree = {
       qrRefreshMode: ConfigValues["upstream.login.qrRefreshMode"];
       maxRefreshes: ConfigValues["upstream.login.maxRefreshes"];
     };
-    accountSettings: {
-      autoDownloadMaxBytes: ConfigValues["upstream.accountSettings.autoDownloadMaxBytes"];
-    };
-    readPolicy: ConfigValues["upstream.readPolicy"];
   };
   gateway: {
     autoStart: ConfigValues["gateway.autoStart"];
@@ -354,16 +275,13 @@ export type ConfigTree = {
     reportSelfMessage: ConfigValues["endpoints[].reportSelfMessage"];
     heartbeatIntervalMs: ConfigValues["endpoints[].heartbeatIntervalMs"];
     reconnectIntervalMs: ConfigValues["endpoints[].reconnectIntervalMs"];
-    debug: ConfigValues["endpoints[].debug"];
     role: ConfigValues["endpoints[].role"];
     enableWebSocket: ConfigValues["endpoints[].enableWebSocket"];
-    enableSse: ConfigValues["endpoints[].enableSse"];
     maxPayloadBytes: ConfigValues["endpoints[].maxPayloadBytes"];
     maxConnections: ConfigValues["endpoints[].maxConnections"];
     post: {
       timeoutMs: ConfigValues["endpoints[].post.timeoutMs"];
       secret: ConfigValues["endpoints[].post.secret"];
-      quickOperation: ConfigValues["endpoints[].post.quickOperation"];
     };
     outbox: {
       maxMB: ConfigValues["endpoints[].outbox.maxMB"];
@@ -386,10 +304,9 @@ export type ConfigTree = {
         officialAccountAsNotice: ConfigValues["endpoints[].policy.inbound.officialAccountAsNotice"];
         systemAsNotice: ConfigValues["endpoints[].policy.inbound.systemAsNotice"];
         groupAtSelfOnly: ConfigValues["endpoints[].policy.inbound.groupAtSelfOnly"];
+        forwardRecalls: ConfigValues["endpoints[].policy.inbound.forwardRecalls"];
+        forwardFriendRequests: ConfigValues["endpoints[].policy.inbound.forwardFriendRequests"];
         messageTypes: ConfigValues["endpoints[].policy.inbound.messageTypes"];
-        peerTypes: ConfigValues["endpoints[].policy.inbound.peerTypes"];
-        eventTypes: ConfigValues["endpoints[].policy.inbound.eventTypes"];
-        unsupportedMessage: ConfigValues["endpoints[].policy.inbound.unsupportedMessage"];
       };
       outbound: {
         targetScope: ConfigValues["endpoints[].policy.outbound.targetScope"];
@@ -400,7 +317,6 @@ export type ConfigTree = {
         recall: ConfigValues["endpoints[].policy.actions.recall"];
         groupAdmin: ConfigValues["endpoints[].policy.actions.groupAdmin"];
         friendRequest: ConfigValues["endpoints[].policy.actions.friendRequest"];
-        extraAllow: ConfigValues["endpoints[].policy.actions.extraAllow"];
         deny: ConfigValues["endpoints[].policy.actions.deny"];
       };
       rateLimit: {
@@ -408,6 +324,7 @@ export type ConfigTree = {
         globalPerMinute: ConfigValues["endpoints[].policy.rateLimit.globalPerMinute"];
         burst: ConfigValues["endpoints[].policy.rateLimit.burst"];
         onExceed: ConfigValues["endpoints[].policy.rateLimit.onExceed"];
+        minIntervalMs: ConfigValues["endpoints[].policy.rateLimit.minIntervalMs"];
       };
       unsupportedSegment: ConfigValues["endpoints[].policy.unsupportedSegment"];
     };
@@ -416,9 +333,6 @@ export type ConfigTree = {
     instanceRateLimitPerMinute: ConfigValues["policy.instanceRateLimitPerMinute"];
   };
   idMapping: {
-    scheme: ConfigValues["idMapping.scheme"];
-    range: ConfigValues["idMapping.range"];
-    salt: ConfigValues["idMapping.salt"];
     messageRetentionDays: ConfigValues["idMapping.messageRetentionDays"];
   };
   storage: {
@@ -429,7 +343,6 @@ export type ConfigTree = {
     proxy: {
       publicBaseUrl: ConfigValues["media.proxy.publicBaseUrl"];
       tokenTtlSeconds: ConfigValues["media.proxy.tokenTtlSeconds"];
-      singleUse: ConfigValues["media.proxy.singleUse"];
     };
     download: {
       when: ConfigValues["media.download.when"];
@@ -449,40 +362,31 @@ export type ConfigTree = {
     upload: {
       maxBytes: ConfigValues["media.upload.maxBytes"];
     };
-    image: {
-      fileField: ConfigValues["media.image.fileField"];
-    };
     file: {
       urlInSegment: ConfigValues["media.file.urlInSegment"];
     };
     video: {
       mode: ConfigValues["media.video.mode"];
     };
-    cache: {
-      maxBytes: ConfigValues["media.cache.maxBytes"];
+    sticker: {
+      mode: ConfigValues["media.sticker.mode"];
     };
   };
   reliability: {
     initialCursor: ConfigValues["reliability.initialCursor"];
-    onCursorExpired: ConfigValues["reliability.onCursorExpired"];
-    resumeFromNewestAction: ConfigValues["reliability.resumeFromNewestAction"];
-    uncertainSendRetcode: ConfigValues["reliability.uncertainSendRetcode"];
     sendIntentRetentionDays: ConfigValues["reliability.sendIntentRetentionDays"];
     postAttemptRetentionDays: ConfigValues["reliability.postAttemptRetentionDays"];
-    upstreamAckAfter: ConfigValues["reliability.upstreamAckAfter"];
   };
   manager: {
     host: ConfigValues["manager.host"];
     port: ConfigValues["manager.port"];
     allowedHosts: ConfigValues["manager.allowedHosts"];
-    trustProxy: ConfigValues["manager.trustProxy"];
     password: ConfigValues["manager.password"];
     bootstrapTokenFile: ConfigValues["manager.bootstrapTokenFile"];
     session: {
       idleMinutes: ConfigValues["manager.session.idleMinutes"];
       absoluteHours: ConfigValues["manager.session.absoluteHours"];
     };
-    loginThrottle: ConfigValues["manager.loginThrottle"];
     logLevel: ConfigValues["manager.logLevel"];
     logMaxEntries: ConfigValues["manager.logMaxEntries"];
   };
@@ -494,23 +398,11 @@ export type ConfigTree = {
     recordOutbound: ConfigValues["messageLog.recordOutbound"];
   };
   preferences: {
-    pollIntervalSeconds: ConfigValues["preferences.pollIntervalSeconds"];
     appearance: {
       mode: ConfigValues["preferences.appearance.mode"];
-      accent: ConfigValues["preferences.appearance.accent"];
-      sidebarStyle: ConfigValues["preferences.appearance.sidebarStyle"];
-      density: ConfigValues["preferences.appearance.density"];
-      radius: ConfigValues["preferences.appearance.radius"];
-      scale: ConfigValues["preferences.appearance.scale"];
-      fonts: ConfigValues["preferences.appearance.fonts"];
-      motion: ConfigValues["preferences.appearance.motion"];
-      highContrast: ConfigValues["preferences.appearance.highContrast"];
-      background: ConfigValues["preferences.appearance.background"];
       timeFormat: ConfigValues["preferences.appearance.timeFormat"];
     };
     layout: {
-      overviewWidgets: ConfigValues["preferences.layout.overviewWidgets"];
-      navItems: ConfigValues["preferences.layout.navItems"];
       defaultRoute: ConfigValues["preferences.layout.defaultRoute"];
     };
     logs: {
@@ -519,13 +411,6 @@ export type ConfigTree = {
     };
     messageLog: {
       autoRefresh: ConfigValues["preferences.messageLog.autoRefresh"];
-      filter: {
-        conversationTypes: ConfigValues["preferences.messageLog.filter.conversationTypes"];
-        messageTypes: ConfigValues["preferences.messageLog.filter.messageTypes"];
-        eventTypes: ConfigValues["preferences.messageLog.filter.eventTypes"];
-        direction: ConfigValues["preferences.messageLog.filter.direction"];
-        endpoint: ConfigValues["preferences.messageLog.filter.endpoint"];
-      };
     };
   };
 };
@@ -536,11 +421,7 @@ export type TransportKind = EndpointConfig['type'];
 export type MessageFormat = EndpointConfig['messageFormat'];
 export type CompatIdentity = EndpointConfig['compat']['identity'];
 export type EndpointPolicy = EndpointConfig['policy'];
-/** Design's message_format/report_self_message/heartbeat/unsupported_segment map respectively to
- * messageFormat/reportSelfMessage/heartbeatIntervalMs/policy.unsupportedSegment. Do not add duplicate keys.
- * Filters contain native IDs. Even targetScope=any does not authorize unmapped numeric IDs.
- * post.quickOperation=true is not supported; rates queue by design. Conflicting schema choices are open questions.
- */
+
 export interface ObservableValues {
   /** 初始化阶段; status. */
   "setup.phase": unknown;

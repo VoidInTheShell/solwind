@@ -73,9 +73,9 @@ docker compose exec solwind cat /data/panel/manager/bootstrap-token
 
 数据卷初建时由镜像初始化为 UID/GID `1000`、`0700`；使用 bind mount 时须提前设置同样的所有权和权限。不要对同一个数据目录同时启动两个实例。
 
-默认只发布主机 `127.0.0.1`。远程访问可用 SSH 本地转发保持相同端口（`ssh -N -L 5088:127.0.0.1:5088 <user>@<server>`）。要在局域网直接访问：在 `.env` 写 `PANEL_PUBLISH_ADDR=0.0.0.0`，并把 `media.proxy.publicBaseUrl` 设为 `http://<主机局域网地址>:5088/media/`——面板只接受与监听地址或该公共地址一致的 Host，经 Docker 端口映射时容器看不到主机地址。首次登录前可停容器后用 ConfigStore 离线写入该键。首次部署可用 `PANEL_PORT=5090` 改端口，容器内外保持一致；`PANEL_PUBLISH_ADDR` 控制主机发布地址。
+默认只发布主机 `127.0.0.1`。远程访问可用 SSH 本地转发保持相同端口（`ssh -N -L 5088:127.0.0.1:5088 <user>@<server>`）。要在局域网直接访问：在 `.env` 写 `PANEL_PUBLISH_ADDR=0.0.0.0`，并在面板「设置 › 安全与访问」的 `manager.allowedHosts`（允许访问面板的域名或地址）填入 `http://<主机局域网地址>:5088` 或 `<主机局域网地址>:5088`（保存后热生效）——面板只接受与监听地址、`manager.allowedHosts` 或显式设置的 `media.proxy.publicBaseUrl` 一致的 Host，经 Docker 端口映射时容器看不到主机地址。首次登录前也可停容器后用 ConfigStore 离线写入该键（一键脚本 `--public` / `--public-url` 写入的 `media.proxy.publicBaseUrl` 仍继续生效）。首次部署可用 `PANEL_PORT=5090` 改端口，容器内外保持一致；`PANEL_PUBLISH_ADDR` 控制主机发布地址。
 
-域名/TLS 入口通过设置 `media.proxy.publicBaseUrl` 声明可信公共地址，且必须使用 `https://` 地址，例如 `https://solwind.example.com/media/`（首次一键安装可直接传 `install.sh --public-url https://solwind.example.com`，也可后续在面板「设置」修改后重启 solwind）。组合运行时从该 URL 提取 origin 传给面板，允许该域名的 Host 和精确 Origin，并为 HTTPS 开启 Secure cookie。反向代理须保留原始 Host，转发 `/api/`、`/media/` 和静态页面到同一面板端口；SSE 路由关闭响应缓冲。不要依赖 `X-Forwarded-*` 改变信任范围。该键留空时仍按本地监听地址自动生成媒体 URL；媒体 URL 与面板入口共用 origin。
+域名/TLS 入口可在「设置 › 安全与访问」的 `manager.allowedHosts` 中填入完整的 `https://` 地址（例如 `https://solwind.example.com`，热生效，无需重启），与后端拉取媒体使用的 `media.proxy.publicBaseUrl` 相互独立；若后端与浏览器走同一公网入口，继续通过 `install.sh --public-url https://solwind.example.com` 或 `media.proxy.publicBaseUrl` 声明也同样有效且热生效。通过受信任的 `https://` 来源登录时面板自动开启 `Secure` cookie。反向代理须保留原始 Host，转发 `/api/`、`/media/` 和静态页面到同一面板端口；SSE 路由关闭响应缓冲。不要依赖 `X-Forwarded-*` 改变信任范围。`media.proxy.publicBaseUrl` 留空时仍按本地监听地址自动生成媒体 URL。
 
 容器只保留 `SOLWIND_DATA_DIR`、`SOLWIND_BIND`、`SOLWIND_PORT` 三个 bootstrap 环境变量；监听值仅在新配置创建时写入 ConfigStore，已有配置由面板管理。修改已有监听端口时，同时修改面板保存值和 Compose 的 `PANEL_PORT`，并重启。业务配置不使用 `ONEBOT_*`、`WECHAT_*` 或旧 manager 环境变量。
 

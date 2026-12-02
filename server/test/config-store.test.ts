@@ -31,13 +31,11 @@ test('ConfigStore resolves schema defaults, 0=follow/auto limits, automatic publ
   assert.equal(snap.values['idMapping.messageRetentionDays'], 30);
   assert.equal(snap.values['upstream.login.timeoutSeconds'], 300);
   assert.equal(snap.values['media.proxy.tokenTtlSeconds'], 3600);
-  assert.equal(snap.values['media.proxy.singleUse'], false);
   assert.equal(snap.values['media.proxy.publicBaseUrl'], 'http://127.0.0.1:5180/media/');
   assert.deepEqual(snap.automatic['media.proxy.publicBaseUrl'], { value: 'http://127.0.0.1:5180/media/' });
 
   // Secrets only echoed as { configured }
   assert.deepEqual(snap.values['upstream.tokenFile'], { configured: false });
-  assert.deepEqual(snap.values['idMapping.salt'], { configured: false });
   assert.deepEqual(snap.values['manager.password'], { configured: false });
   assert.equal(snap.values['manager.bootstrapTokenFile'], '');
 
@@ -80,7 +78,7 @@ test('ConfigStore persists atomically, validates types/enums/ranges, retains sec
 
   // Readonly key -> 400
   await assert.rejects(
-    () => store.patchGlobal(0, { 'reliability.uncertainSendRetcode': 1500 }),
+    () => store.patchGlobal(0, { 'storage.dataDir': '/tmp/override-not-allowed' }),
     (err: unknown) => err instanceof ConfigError && err.status === 400 && err.code === 'readonly_field',
   );
 
@@ -133,6 +131,117 @@ test('ConfigStore persists atomically, validates types/enums/ranges, retains sec
   assert.equal(hotApplied.revision, 3);
   assert.equal(hotApplied.effectiveRevision, 3);
   assert.deepEqual(hotApplied.restartRequired, []);
+});
+
+test('ConfigStore loads legacy config ignoring removed keys and migrating targetScope=any and backoff', (t) => {
+  const dir = withTempDir(t);
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({
+    version: 1,
+    revision: 4,
+    global: {
+      'upstream.autoConnect': true,
+      'upstream.readPolicy': 'on_reply',
+      'upstream.caCertFile': '/etc/ssl/fixture-ca.pem',
+      'upstream.accountSettings.autoDownloadMaxBytes': 10485760,
+      'manager.trustProxy': true,
+      'media.cache.maxBytes': 1073741824,
+      'idMapping.scheme': 'hash_persist',
+      'idMapping.range': '[1000000000, 2147483647)',
+      'idMapping.salt': 'legacy-salt',
+      'reliability.uncertainSendRetcode': 1504,
+      'reliability.onCursorExpired': 'halt_inbound',
+      'reliability.resumeFromNewestAction': false,
+      'reliability.upstreamAckAfter': 'all_outboxes_persisted',
+      'manager.loginThrottle': '5 次/15 分钟',
+      'media.proxy.singleUse': false,
+      'media.image.fileField': 'link',
+      'upstream.sse.reconnectBackoffMs': '1000..30000 指数退避',
+      'manager.logLevel': 'warn',
+    },
+    endpoints: [
+      {
+        'endpoints[].id': 'ep-legacy',
+        'endpoints[].name': 'LegacyBot',
+        'endpoints[].type': 'wsClient',
+        'endpoints[].url': 'ws://hermes:8644/wechat/ws',
+        'endpoints[].enableSse': true,
+        'endpoints[].post.quickOperation': true,
+        'endpoints[].debug': true,
+        'endpoints[].policy.inbound.peerTypes': ['P01'],
+        'endpoints[].policy.inbound.eventTypes': ['E01'],
+        'endpoints[].policy.inbound.unsupportedMessage': 'drop',
+        'endpoints[].policy.actions.extraAllow': ['get_status'],
+        'endpoints[].policy.outbound.targetScope': 'any',
+      },
+    ],
+  }), { mode: 0o600 });
+
+  const store = new ConfigStore({ dataDir: dir });
+  assert.equal(store.revision, 4);
+  const gw = store.gatewayConfig();
+  assert.equal(gw.manager.logLevel, 'warn');
+  assert.equal(gw.upstream.sse.reconnectBackoffMs, '1000..30000');
+  assert.equal(gw.media.sticker.mode, 'image');
+  assert.equal(gw.endpoints.length, 1);
+  assert.equal(gw.endpoints[0].policy.outbound.targetScope, 'mapped_only');
+  assert.equal(gw.endpoints[0].policy.inbound.forwardRecalls, true);
+  assert.equal(gw.endpoints[0].policy.inbound.forwardFriendRequests, true);
+  assert.equal(gw.endpoints[0].policy.rateLimit.minIntervalMs, 0);
+});
+
+test('B2: reverse endpoints allow plain ws:// and http:// on non-loopback while upstream.url keeps TLS rule', async (t) => {
+  const dir = withTempDir(t);
+  const store = new ConfigStore({ dataDir: dir });
+
+  const wsEp = await store.createEndpoint({
+    'endpoints[].name': 'HermesContainer',
+    'endpoints[].type': 'wsClient',
+    'endpoints[].url': 'ws://hermes-gateway:8644/wechat/ws',
+  });
+  assert.equal(wsEp.flat['endpoints[].url'], 'ws://hermes-gateway:8644/wechat/ws');
+
+  const postEp = await store.createEndpoint({
+    'endpoints[].name': 'LanHook',
+    'endpoints[].type': 'httpPost',
+    'endpoints[].url': 'http://192.0.2.25:8080/onebot',
+  });
+  assert.equal(postEp.flat['endpoints[].url'], 'http://192.0.2.25:8080/onebot');
+
+  await assert.rejects(
+    () => store.patchGlobal(store.revision, { 'upstream.url': 'http://external-daemon:6174/' }),
+    (err: unknown) => err instanceof ConfigError && err.status === 400 && Boolean(err.fields?.['upstream.url']),
+  );
+  const httpsUpstream = await store.patchGlobal(store.revision, { 'upstream.url': 'https://external-daemon:6174/' });
+  assert.equal(httpsUpstream.values['upstream.url'], 'https://external-daemon:6174/');
+});
+
+test('D & B4: validates upstream.sse.reconnectBackoffMs and manager.allowedHosts formats', async (t) => {
+  const dir = withTempDir(t);
+  const store = new ConfigStore({ dataDir: dir });
+
+  await store.patchGlobal(store.revision, { 'upstream.sse.reconnectBackoffMs': '500..15000' });
+  assert.equal(store.getGlobal('upstream.sse.reconnectBackoffMs'), '500..15000');
+  await store.patchGlobal(store.revision, { 'upstream.sse.reconnectBackoffMs': '500, 1500, 5000' });
+  assert.equal(store.getGlobal('upstream.sse.reconnectBackoffMs'), '500, 1500, 5000');
+
+  for (const bad of ['5000..1000', '5..1000', '1000..500000', 'abc', '', '1000, -5']) {
+    await assert.rejects(
+      () => store.patchGlobal(store.revision, { 'upstream.sse.reconnectBackoffMs': bad }),
+      (err: unknown) => err instanceof ConfigError && err.status === 400 && Boolean(err.fields?.['upstream.sse.reconnectBackoffMs']),
+    );
+  }
+
+  await store.patchGlobal(store.revision, {
+    'manager.allowedHosts': ['192.0.2.10:5088 # lan', 'https://solwind.example.com', 'panel.internal'],
+  });
+  assert.deepEqual(store.getGlobal('manager.allowedHosts'), ['192.0.2.10:5088', 'https://solwind.example.com', 'panel.internal']);
+
+  for (const bad of ['ftp://solwind.example.com', 'not a host', 'user:pass@host.example']) {
+    await assert.rejects(
+      () => store.patchGlobal(store.revision, { 'manager.allowedHosts': [bad] }),
+      (err: unknown) => err instanceof ConfigError && err.status === 400 && Boolean(err.fields?.['manager.allowedHosts']),
+    );
+  }
 });
 
 test('ConfigStore endpoint CRUD validates outbox/payload/connection defaults, secret retention, and port collisions', async (t) => {

@@ -151,3 +151,56 @@ test('C3 chat reads include recorded activity, previews, group metadata and both
   assert.ok(polled.includes('op_fixture') && polled.includes('group_op'));
   assert.equal((await f.request('/api/chats/sync/missing')).status,404);
 });
+
+test('B4: manager.allowedHosts and publicBaseUrl apply live for Host/Origin and Secure cookies', async t => {
+  const f = await fixture(t); await f.bootstrap();
+  const rawReq = (path: string, opts: { method?: string; headers: Record<string, string>; body?: string }) =>
+    new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }>((resolve, reject) => {
+      const req = httpRequest(f.origin + path, opts, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', c => chunks.push(Buffer.from(c)));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('error', reject);
+      req.end(opts.body);
+    });
+
+  // Initially rejected before adding to manager.allowedHosts.
+  assert.equal((await rawReq('/api/session', { headers: { Host: 'lan.fixture.local:5088' } })).status, 403);
+
+  // Hot-update manager.allowedHosts without restart.
+  const cfg = await (await f.request('/api/config')).json();
+  const patched = await f.request('/api/config', 'PATCH', {
+    revision: cfg.revision,
+    values: { 'manager.allowedHosts': ['lan.fixture.local:5088', 'https://proxy.fixture.example'] },
+  });
+  assert.equal(patched.status, 200);
+
+  // Bare host:port accepts both http and https origins and does not set Secure cookie on HTTP login.
+  assert.equal((await rawReq('/api/session', { headers: { Host: 'lan.fixture.local:5088', Origin: 'http://lan.fixture.local:5088' } })).status, 200);
+  const lanLogin = await rawReq('/api/session/login', {
+    method: 'POST',
+    headers: { Host: 'lan.fixture.local:5088', Origin: 'http://lan.fixture.local:5088', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'fixture_password_123' }),
+  });
+  assert.equal(lanLogin.status, 200);
+  assert.doesNotMatch(String(lanLogin.headers['set-cookie']), /Secure/);
+
+  // Explicit https:// origin rejects http:// origin and sets Secure cookie on HTTPS login.
+  assert.equal((await rawReq('/api/session', { headers: { Host: 'proxy.fixture.example', Origin: 'http://proxy.fixture.example' } })).status, 403);
+  const httpsLogin = await rawReq('/api/session/login', {
+    method: 'POST',
+    headers: { Host: 'proxy.fixture.example', Origin: 'https://proxy.fixture.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'fixture_password_123' }),
+  });
+  assert.equal(httpsLogin.status, 200);
+  assert.match(String(httpsLogin.headers['set-cookie']), /Secure/);
+
+  // Live update to media.proxy.publicBaseUrl also takes effect without restart.
+  const cfg2 = await (await f.request('/api/config')).json();
+  assert.equal((await f.request('/api/config', 'PATCH', {
+    revision: cfg2.revision,
+    values: { 'media.proxy.publicBaseUrl': 'https://media-entry.fixture.example/media/' },
+  })).status, 200);
+  assert.equal((await rawReq('/api/session', { headers: { Host: 'media-entry.fixture.example', Origin: 'https://media-entry.fixture.example' } })).status, 200);
+});

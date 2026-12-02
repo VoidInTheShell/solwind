@@ -25,7 +25,7 @@
 - **不丢消息，不重复发送**：入站事件按游标写入 SQLite，每个 OneBot 端点有自己的磁盘队列与确认，后端断线或网关重启后从断点继续投递；发送结果不确定时返回 `1504` 并只读核对，绝不自动重发。
 - **原生 ID 与数字号并存**：OneBot 要求的数字号由原生 ID 按公开算法算出、可反查，换机器直接拷贝数据目录即可沿用；每条事件同时带原生 `wxid` / `@chatroom`，专用适配器据此把微信作为独立平台，不与 QQ 会话混在一起。
 - **多个后端互不干扰**：一个账号可同时接多个后端，每个端点单独设置群白名单或黑名单、私聊白名单、会话类型、只响应 @、限速和动作权限（撤回、群管理、好友申请默认关闭）。
-- **看得见的管理面板**：总览展示本次登录时长和消息趋势；消息页按聊天界面呈现收发记录，标出每条发送来自哪个端点，撤回的消息保留并标记；另有会话与 ID、发送记录、运行日志和调试工具。147 项配置都在面板修改，大多即时生效。
+- **看得见的管理面板**：总览展示本次登录时长和消息趋势；消息页按聊天界面呈现收发记录，标出每条发送来自哪个端点，撤回的消息保留并标记；另有会话与 ID、发送记录、运行日志和调试工具。配置在面板修改，常用项置前、高级项组内折叠，大多即时生效。
 - **三大框架专用适配器**：MaiBot、Hermes、AstrBot 插件在本仓库维护，内置客户端并随版本发布；MaiBot 与 Hermes 已在真实微信账号上验证收发。
 
 ### 运行方式
@@ -165,9 +165,9 @@ headless 模式、反向代理与从源码构建见 [部署指南](docs/deploy.m
 | 端点类型 | 方向 | 适用场景与约束 |
 | --- | --- | --- |
 | `wsServer` | SolWind 监听，后端连入 | 推荐用于同机或同 Docker 网络部署；监听 `0.0.0.0` 时必须设置访问令牌 |
-| `wsClient` | SolWind 主动连接后端 | 反向 WS；非本机（非 loopback）目标地址强制要求 `wss://` |
+| `wsClient` | SolWind 主动连接后端 | 反向 WS；本机、局域网与共享 Docker 网络可直接使用 `ws://`，公网地址建议使用 `wss://` |
 | `httpServer` | SolWind 监听 HTTP API | 仅提供 HTTP 动作调用（可按需勾选同时启用 WebSocket） |
-| `httpPost` | SolWind 向后端 POST 上报 | Webhook 上报，支持 HMAC `X-Signature`；非本机目标地址强制要求 `https://` |
+| `httpPost` | SolWind 向后端 POST 上报 | Webhook 上报，支持 HMAC `X-Signature` 与 Bearer 令牌；本机与内网可用 `http://`，公网地址建议使用 `https://` |
 
 创建端点时建议同时完成基础配置：用 `openssl rand -hex 32` 生成独立访问令牌；先将 `endpoints[].policy.inbound.groupMode` 设为 `allowlist` 仅放行测试群（`example@chatroom`）；开启私聊时配置 `privateAllowlist`（空名单表示允许所有私聊，不是拒绝所有）；撤回、群管理与好友申请默认关闭，按需开启。
 
@@ -230,7 +230,7 @@ platforms:
 
 ### 配置来源
 
-- **运行期配置（权威来源）**：保存在 `<dataDir>/config.json`（共 147 项配置），在面板「设置」和「OneBot 端点」修改，多数热生效；监听地址、端口与上游模式改动需要重启。
+- **运行期配置（权威来源）**：保存在 `<dataDir>/config.json`（共 111 项配置键：全局 54、端点 51、界面偏好 6；其中 12 项部署路径与只读状态不在设置表单中展示），在面板「设置」和「OneBot 端点」修改，多数热生效；监听地址、端口与上游模式改动需要重启。
 - **环境变量（仅部署编排与首次引导）**：不再读取旧原型的 `ONEBOT_*`、`WECHAT_*` 或 `MANAGER_*` 变量。
 
 ### 环境变量
@@ -253,12 +253,23 @@ platforms:
 
 | 配置键 | 默认值 | 生效方式 | 说明 |
 | --- | --- | --- | --- |
-| `media.proxy.publicBaseUrl` | 自动推导 | 热生效 / 重启 | 后端访问媒体的公共前缀（如 `http://solwind:5088/media/`）；同时作为面板外部 Host/Origin 白名单（改此项需重启） |
+| `manager.allowedHosts` | 空 | 热生效 | 允许访问管理面板的局域网 IP、域名或完整反代地址（如 `192.0.2.10:5088`、`https://solwind.example.com`），保存后立即生效 |
+| `media.proxy.publicBaseUrl` | 自动推导 | 热生效 | 后端访问媒体的公共前缀（如 `http://solwind:5088/media/`）；显式填写时其 origin 同样被面板信任并热生效 |
 | `media.proxy.tokenTtlSeconds` | `3600` | 热生效 | 媒体令牌链接有效期（秒），期内可重复读取 |
 | `media.voice.transcodeFormat` | `mp3` | 热生效 | 入站语音转码格式（`mp3` / `wav` / `ogg` / `amr` / `raw`） |
 | `media.download.when` | `before_push` | 热生效 | `before_push` 推送前等待下载完成；`on_request` 按需拉取 |
 | `idMapping.messageRetentionDays` | `30` | 热生效 | 消息数字 ID 映射保留天数（1–365）；用户与群映射永久保留 |
 | `endpoints[].outbox.maxMB` | `1024` | 热生效 | 单端点离线队列磁盘上限（MB），满时默认丢弃最旧事件而不阻塞其他端点 |
+
+### 固定内置行为
+
+以下行为为网关固定策略，不再作为设置项暴露：
+
+- **发送结果待确认返回码固定为 `1504`**：发送超过等待时间仍未收到确认时，不自动重发，而是返回 `1504` 并保持处理中或进入「发送记录」人工核对，机器人可通过 `wechat_get_send_status` 查询最终状态。
+- **媒体下载链接在有效期内可重复读取**：不采用一次性失效链接，避免机器人检查文件头或重试拉取失败；图片消息段的 `file` 字段固定与下载链接一致。
+- **数字 ID 确定性哈希并持久化**：用户与群号固定映射至 `[1000000000, 2147483647)`，撞号顺延并落库；迁移实例时直接拷贝整个 `/data` 目录即可完整保留编号。
+- **游标断档保护与落盘确认**：上游事件游标过期时固定暂停入站，须在面板「微信客户端」页点击「跳到最新」人工确认恢复；每条入站消息固定在写入全部目标端点离线队列后再向上游确认。
+- **面板防暴力破解**：连续输错管理密码 5 次后固定锁定 15 分钟。
 
 反向代理、局域网直连、headless 离线初始化与安全加固细则见 [部署指南](docs/deploy.md)。
 
@@ -315,7 +326,7 @@ docker compose cp solwind:/data ./solwind-backup
 
 **原因**：`media.proxy.publicBaseUrl` 留空时按监听地址推导链接；跨容器或跨主机场景下 `127.0.0.1` 在后端侧不可达。
 
-**处理**：在面板「设置」将 `media.proxy.publicBaseUrl` 设为后端可达地址（同 `solwind` 网络填 `http://solwind:5088/media/`，反代填 `https://solwind.example.com/media/`），保存后重启 `solwind`。
+**处理**：在面板「设置 › 消息与媒体」将 `media.proxy.publicBaseUrl` 设为后端可达地址（同 `solwind` 网络填 `http://solwind:5088/media/`，反代填 `https://solwind.example.com/media/`），保存后立即生效。
 
 </details>
 
@@ -324,7 +335,7 @@ docker compose cp solwind:/data ./solwind-backup
 
 **原因**：管理面板校验 `Host` 与 `Origin`，默认仅允许监听地址与 `localhost` / `127.0.0.1`。
 
-**处理**：在 `.env` 设置 `PANEL_PUBLISH_ADDR=0.0.0.0`（本机反代可保持 `127.0.0.1`），在面板将 `media.proxy.publicBaseUrl` 设为对应公共入口加 `/media/` 后重启；反代须保留原始 `Host` 并对 SSE 路由关闭响应缓冲，详见 [部署指南](docs/deploy.md)。
+**处理**：在 `.env` 设置 `PANEL_PUBLISH_ADDR=0.0.0.0`（本机反代可保持 `127.0.0.1`），在面板「设置 › 安全与访问」的“允许访问面板的域名或地址”（`manager.allowedHosts`）中填入实际访问的地址（如 `192.0.2.10:5088` 或 `https://solwind.example.com`），保存后立即生效，无需修改媒体地址或重启；反代须保留原始 `Host` 并对 SSE 路由关闭响应缓冲，详见 [部署指南](docs/deploy.md)。
 
 </details>
 

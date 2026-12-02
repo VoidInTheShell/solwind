@@ -39,22 +39,54 @@ export class ConfigError extends Error {
   }
 }
 
-const ALL_MESSAGE_KINDS = [
+export const ALL_MESSAGE_KINDS = [
   'M01', 'M02', 'M03', 'M04', 'M05', 'M06', 'M07', 'M08', 'M09', 'M10', 'M11',
   'M12', 'M13', 'M14', 'M15', 'M16', 'M17', 'M18', 'M19', 'M20', 'M21', 'M99',
 ];
-const ALL_PEER_KINDS = [
-  'P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08',
-  'P09', 'P10', 'P11', 'P12', 'P13', 'P14', 'P15', 'P99',
-];
-const ALL_EVENT_KINDS = [
-  'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E07',
-  'E08', 'E09', 'E10', 'E11', 'E12', 'E13',
-];
+
+export function parseReconnectBackoff(raw: string): { normalized: string; sequence: number[] } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const range = /^(\d+)\s*\.\.\s*(\d+)$/.exec(s);
+  if (range) {
+    const min = Number(range[1]);
+    const max = Number(range[2]);
+    if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 10 || max > 300000 || min > max) return null;
+    const sequence = [min];
+    while (sequence.at(-1)! < max) sequence.push(Math.min(max, sequence.at(-1)! * 2));
+    return { normalized: `${min}..${max}`, sequence };
+  }
+  const parts = s.split(',').map((p) => p.trim()).filter((p) => p.length > 0);
+  if (parts.length === 0 || parts.length > 20 || parts.some((p) => !/^\d+$/.test(p))) return null;
+  const nums = parts.map(Number);
+  if (nums.some((n) => !Number.isSafeInteger(n) || n < 10 || n > 300000)) return null;
+  return { normalized: nums.join(', '), sequence: nums };
+}
+
+export function parseAllowedHostEntry(raw: string): { host: string; origin?: string } | null {
+  const s = raw.trim();
+  if (!s || /[\s\\]/.test(s)) return null;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || u.hash || !u.host) return null;
+      return { host: u.host.toLowerCase(), origin: u.origin.toLowerCase() };
+    } catch {
+      return null;
+    }
+  }
+  if (/[/?#@]/.test(s)) return null;
+  try {
+    const u = new URL(`http://${s}`);
+    if (u.pathname !== '/' || u.search || u.hash || u.username || u.password || !u.host) return null;
+    return { host: u.host.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
 
 const SECRET_KEYS = new Set<string>([
   'upstream.tokenFile',
-  'idMapping.salt',
   'manager.password',
   'endpoints[].accessToken',
   'endpoints[].post.secret',
@@ -80,8 +112,6 @@ export interface ConfigStoreOptions {
   dataDir: string;
   /** Displayed base path for readonly derived paths; defaults to './data'. */
   displayDataDir?: string;
-  /** Initial salt from store metadata if already initialized; readonly thereafter. */
-  hashSalt?: string;
   /** Allow port 0 for ephemeral listener binding in tests. */
   allowEphemeralPorts?: boolean;
   /** Initial overrides (e.g. host/port CLI or test overrides) applied on first creation. */
@@ -100,10 +130,8 @@ export interface ConfigStoreOptions {
 
 function defaultListValue(item: ConfigItem): string[] {
   if (Array.isArray(item.default)) return [...(item.default as string[])];
-  if (typeof item.default === 'string') {
-    if (item.key.endsWith('.messageTypes')) return [...ALL_MESSAGE_KINDS];
-    if (item.key.endsWith('.peerTypes')) return [...ALL_PEER_KINDS];
-    if (item.key.endsWith('.eventTypes')) return [...ALL_EVENT_KINDS];
+  if (typeof item.default === 'string' && item.key.endsWith('.messageTypes')) {
+    return [...ALL_MESSAGE_KINDS];
   }
   return [];
 }
@@ -138,27 +166,23 @@ function checkCleanString(value: unknown, field: string, { maxBytes = 4096, allo
   return value;
 }
 
-function parseIntRange(range: string | undefined, key: string, uploadMaxBytes: number, allowEphemeralPorts: boolean): (n: number) => boolean {
+function intRangeChecker(item: ConfigItem, allowEphemeralPorts: boolean): { check: (n: number) => boolean; label: string } {
+  const key = item.key;
   if (key === 'endpoints[].heartbeatIntervalMs') {
-    return (n) => n === 0 || (n >= 1000 && n <= 120000);
+    return { check: (n) => n === 0 || (n >= 1000 && n <= 120000), label: '0 或 1000..120000' };
   }
-  if (key === 'endpoints[].maxPayloadBytes') {
-    return (n) => n >= 0;
-  }
-  if (key === 'media.upload.maxBytes') {
-    return (n) => n >= 0;
+  if (key === 'endpoints[].maxPayloadBytes' || key === 'media.upload.maxBytes') {
+    return { check: (n) => n >= 0, label: '>=0' };
   }
   if ((key === 'manager.port' || key === 'endpoints[].port') && allowEphemeralPorts) {
-    return (n) => n >= 0 && n <= 65535;
+    return { check: (n) => n >= 0 && n <= 65535, label: '0..65535' };
   }
-  if (!range) return (n) => n >= 0;
-  const match = /^(\d+)(?:\([^)]*\))?\.\.(\d+)$/.exec(range.trim());
-  if (match) {
-    const min = Number(match[1]);
-    const max = Number(match[2]);
-    return (n) => n >= min && n <= max;
+  if (item.min !== undefined && item.max !== undefined) {
+    const min = item.min;
+    const max = item.max;
+    return { check: (n) => n >= min && n <= max, label: `${min}..${max}` };
   }
-  return (n) => n >= 0;
+  return { check: (n) => n >= 0, label: '>=0' };
 }
 
 function validateUrlValue(
@@ -226,10 +250,10 @@ function validateSingleItem(
     if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) {
       throw new ConfigError('invalid_config', 400, `${key} 必须是整数`, { [key]: '必须是安全整数' });
     }
-    const checkRange = parseIntRange(item.range, key, context.uploadMaxBytes, context.allowEphemeralPorts);
-    if (!checkRange(raw)) {
-      throw new ConfigError('invalid_config', 400, `${key} 超出范围（${item.range ?? '>=0'}）`, {
-        [key]: `超出允许范围（${item.range ?? '>=0'}）`,
+    const range = intRangeChecker(item, context.allowEphemeralPorts);
+    if (!range.check(raw)) {
+      throw new ConfigError('invalid_config', 400, `${key} 超出范围（${range.label}）`, {
+        [key]: `超出允许范围（${range.label}）`,
       });
     }
     return raw;
@@ -254,6 +278,16 @@ function validateSingleItem(
         if (!item.enum.includes(entry)) {
           throw new ConfigError('invalid_config', 400, `${key} 包含无效选项`, {
             [key]: `允许值：${item.enum.join(', ')}`,
+          });
+        }
+      }
+      return [...new Set(cleaned)];
+    }
+    if (key === 'manager.allowedHosts') {
+      for (const entry of cleaned) {
+        if (!parseAllowedHostEntry(entry)) {
+          throw new ConfigError('invalid_config', 400, '允许访问面板的地址格式无效', {
+            [key]: `无效地址“${entry}”，请填写 host[:port] 或完整 http(s):// 地址`,
           });
         }
       }
@@ -327,14 +361,17 @@ function validateSingleItem(
     }
     return str.trim();
   }
+  if (key === 'upstream.sse.reconnectBackoffMs') {
+    const parsed = parseReconnectBackoff(str);
+    if (!parsed) {
+      throw new ConfigError('invalid_config', 400, '消息通道重连间隔格式无效', {
+        [key]: '请填写“最小..最大”（如 1000..30000）或逗号分隔的毫秒数（10–300000），且最小值不大于最大值',
+      });
+    }
+    return parsed.normalized;
+  }
   if (key === 'endpoints[].path') {
     return validatePathname(str, key);
-  }
-  if (key === 'preferences.appearance.accent') {
-    if (!/^#[0-9a-fA-F]{6}$/.test(str)) {
-      throw new ConfigError('invalid_config', 400, '强调色格式须为 #RRGGBB', { [key]: '格式须为 #RRGGBB' });
-    }
-    return str;
   }
   return str;
 }
@@ -349,23 +386,11 @@ export function defaultPreferences(): PreferenceFlatValues {
 
 export function buildPreferencesTree(flat: PreferenceFlatValues = defaultPreferences()): Preferences {
   return {
-    pollIntervalSeconds: flat['preferences.pollIntervalSeconds'],
     appearance: {
       mode: flat['preferences.appearance.mode'],
-      accent: flat['preferences.appearance.accent'],
-      sidebarStyle: flat['preferences.appearance.sidebarStyle'],
-      density: flat['preferences.appearance.density'],
-      radius: flat['preferences.appearance.radius'],
-      scale: flat['preferences.appearance.scale'],
-      fonts: flat['preferences.appearance.fonts'],
-      motion: flat['preferences.appearance.motion'],
-      highContrast: flat['preferences.appearance.highContrast'],
-      background: flat['preferences.appearance.background'],
       timeFormat: flat['preferences.appearance.timeFormat'],
     },
     layout: {
-      overviewWidgets: [...flat['preferences.layout.overviewWidgets']],
-      navItems: [...flat['preferences.layout.navItems']],
       defaultRoute: flat['preferences.layout.defaultRoute'],
     },
     logs: {
@@ -374,13 +399,6 @@ export function buildPreferencesTree(flat: PreferenceFlatValues = defaultPrefere
     },
     messageLog: {
       autoRefresh: flat['preferences.messageLog.autoRefresh'],
-      filter: {
-        conversationTypes: [...flat['preferences.messageLog.filter.conversationTypes']],
-        messageTypes: [...flat['preferences.messageLog.filter.messageTypes']],
-        eventTypes: [...flat['preferences.messageLog.filter.eventTypes']],
-        direction: [...flat['preferences.messageLog.filter.direction']],
-        endpoint: [...flat['preferences.messageLog.filter.endpoint']],
-      },
     },
   };
 }
@@ -401,16 +419,13 @@ export function buildEndpointConfig(flat: EndpointFlatValues): EndpointConfig {
     reportSelfMessage: flat['endpoints[].reportSelfMessage'],
     heartbeatIntervalMs: flat['endpoints[].heartbeatIntervalMs'],
     reconnectIntervalMs: flat['endpoints[].reconnectIntervalMs'],
-    debug: flat['endpoints[].debug'],
     role: flat['endpoints[].role'],
     enableWebSocket: flat['endpoints[].enableWebSocket'],
-    enableSse: flat['endpoints[].enableSse'],
     maxPayloadBytes: flat['endpoints[].maxPayloadBytes'],
     maxConnections: flat['endpoints[].maxConnections'],
     post: {
       timeoutMs: flat['endpoints[].post.timeoutMs'],
       secret: flat['endpoints[].post.secret'],
-      quickOperation: flat['endpoints[].post.quickOperation'],
     },
     outbox: {
       maxMB: flat['endpoints[].outbox.maxMB'],
@@ -433,10 +448,9 @@ export function buildEndpointConfig(flat: EndpointFlatValues): EndpointConfig {
         officialAccountAsNotice: flat['endpoints[].policy.inbound.officialAccountAsNotice'],
         systemAsNotice: flat['endpoints[].policy.inbound.systemAsNotice'],
         groupAtSelfOnly: flat['endpoints[].policy.inbound.groupAtSelfOnly'],
+        forwardRecalls: flat['endpoints[].policy.inbound.forwardRecalls'],
+        forwardFriendRequests: flat['endpoints[].policy.inbound.forwardFriendRequests'],
         messageTypes: [...flat['endpoints[].policy.inbound.messageTypes']],
-        peerTypes: [...flat['endpoints[].policy.inbound.peerTypes']],
-        eventTypes: [...flat['endpoints[].policy.inbound.eventTypes']],
-        unsupportedMessage: flat['endpoints[].policy.inbound.unsupportedMessage'],
       },
       outbound: {
         targetScope: flat['endpoints[].policy.outbound.targetScope'],
@@ -447,7 +461,6 @@ export function buildEndpointConfig(flat: EndpointFlatValues): EndpointConfig {
         recall: flat['endpoints[].policy.actions.recall'],
         groupAdmin: flat['endpoints[].policy.actions.groupAdmin'],
         friendRequest: flat['endpoints[].policy.actions.friendRequest'],
-        extraAllow: [...flat['endpoints[].policy.actions.extraAllow']],
         deny: [...flat['endpoints[].policy.actions.deny']],
       },
       rateLimit: {
@@ -455,6 +468,7 @@ export function buildEndpointConfig(flat: EndpointFlatValues): EndpointConfig {
         globalPerMinute: flat['endpoints[].policy.rateLimit.globalPerMinute'],
         burst: flat['endpoints[].policy.rateLimit.burst'],
         onExceed: flat['endpoints[].policy.rateLimit.onExceed'],
+        minIntervalMs: flat['endpoints[].policy.rateLimit.minIntervalMs'],
       },
       unsupportedSegment: flat['endpoints[].policy.unsupportedSegment'],
     },
@@ -469,7 +483,6 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
       accountId: globalFlat['upstream.accountId'],
       tokenFile: globalFlat['upstream.tokenFile'],
       requiredScopes: [...globalFlat['upstream.requiredScopes']],
-      caCertFile: globalFlat['upstream.caCertFile'],
       requestTimeoutMs: globalFlat['upstream.requestTimeoutMs'],
       sendTimeoutMs: globalFlat['upstream.sendTimeoutMs'],
       statusIntervalMs: globalFlat['upstream.statusIntervalMs'],
@@ -482,7 +495,6 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
         dataDir: globalFlat['upstream.managed.dataDir'],
         listen: globalFlat['upstream.managed.listen'],
       },
-      autoConnect: globalFlat['upstream.autoConnect'],
       login: {
         strategy: globalFlat['upstream.login.strategy'],
         timeoutSeconds: globalFlat['upstream.login.timeoutSeconds'],
@@ -490,10 +502,6 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
         qrRefreshMode: globalFlat['upstream.login.qrRefreshMode'],
         maxRefreshes: globalFlat['upstream.login.maxRefreshes'],
       },
-      accountSettings: {
-        autoDownloadMaxBytes: globalFlat['upstream.accountSettings.autoDownloadMaxBytes'],
-      },
-      readPolicy: globalFlat['upstream.readPolicy'],
     },
     gateway: {
       autoStart: globalFlat['gateway.autoStart'],
@@ -506,9 +514,6 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
       instanceRateLimitPerMinute: globalFlat['policy.instanceRateLimitPerMinute'],
     },
     idMapping: {
-      scheme: globalFlat['idMapping.scheme'],
-      range: globalFlat['idMapping.range'],
-      salt: globalFlat['idMapping.salt'],
       messageRetentionDays: globalFlat['idMapping.messageRetentionDays'],
     },
     storage: {
@@ -519,7 +524,6 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
       proxy: {
         publicBaseUrl: globalFlat['media.proxy.publicBaseUrl'],
         tokenTtlSeconds: globalFlat['media.proxy.tokenTtlSeconds'],
-        singleUse: globalFlat['media.proxy.singleUse'],
       },
       download: {
         when: globalFlat['media.download.when'],
@@ -539,40 +543,31 @@ export function buildGatewayConfig(globalFlat: GlobalValues, endpointsFlat: Endp
       upload: {
         maxBytes: globalFlat['media.upload.maxBytes'],
       },
-      image: {
-        fileField: globalFlat['media.image.fileField'],
-      },
       file: {
         urlInSegment: globalFlat['media.file.urlInSegment'],
       },
       video: {
         mode: globalFlat['media.video.mode'],
       },
-      cache: {
-        maxBytes: globalFlat['media.cache.maxBytes'],
+      sticker: {
+        mode: globalFlat['media.sticker.mode'],
       },
     },
     reliability: {
       initialCursor: globalFlat['reliability.initialCursor'],
-      onCursorExpired: globalFlat['reliability.onCursorExpired'],
-      resumeFromNewestAction: globalFlat['reliability.resumeFromNewestAction'],
-      uncertainSendRetcode: globalFlat['reliability.uncertainSendRetcode'],
       sendIntentRetentionDays: globalFlat['reliability.sendIntentRetentionDays'],
       postAttemptRetentionDays: globalFlat['reliability.postAttemptRetentionDays'],
-      upstreamAckAfter: globalFlat['reliability.upstreamAckAfter'],
     },
     manager: {
       host: globalFlat['manager.host'],
       port: globalFlat['manager.port'],
       allowedHosts: [...globalFlat['manager.allowedHosts']],
-      trustProxy: globalFlat['manager.trustProxy'],
       password: '',
       bootstrapTokenFile: globalFlat['manager.bootstrapTokenFile'],
       session: {
         idleMinutes: globalFlat['manager.session.idleMinutes'],
         absoluteHours: globalFlat['manager.session.absoluteHours'],
       },
-      loginThrottle: globalFlat['manager.loginThrottle'],
       logLevel: globalFlat['manager.logLevel'],
       logMaxEntries: globalFlat['manager.logMaxEntries'],
     },
@@ -594,7 +589,6 @@ export class ConfigStore {
   readonly rootDir: string;
   readonly configPath: string;
   private readonly displayDataDir: string;
-  private readonly hashSalt: string;
   private readonly allowEphemeralPorts: boolean;
   private derivePublicBaseUrlFn?: () => string;
   private isPasswordConfiguredFn: () => boolean;
@@ -615,7 +609,6 @@ export class ConfigStore {
     this.rootDir = privateDir(options.dataDir);
     this.configPath = join(this.rootDir, 'config.json');
     this.displayDataDir = options.displayDataDir ?? './data';
-    this.hashSalt = options.hashSalt ?? '';
     this.allowEphemeralPorts = options.allowEphemeralPorts === true;
     this.derivePublicBaseUrlFn = options.derivePublicBaseUrl;
     this.isPasswordConfiguredFn = options.isPasswordConfigured ?? (() => this.passwordConfiguredLocal);
@@ -639,9 +632,13 @@ export class ConfigStore {
       }
       this.rev = parsed.revision;
       this.globalOverrides = {};
-      for (const [k, v] of Object.entries(parsed.global)) {
+      for (const [k, rawVal] of Object.entries(parsed.global)) {
         const item = SCHEMA_BY_KEY.get(k);
         if (!item || item.scope !== 'global' || item.apply === 'readonly' || k === 'manager.password') continue;
+        // Migrate legacy backoff label ("1000..30000 指数退避" -> "1000..30000").
+        const v = k === 'upstream.sse.reconnectBackoffMs' && typeof rawVal === 'string'
+          ? rawVal.replace(/^(\d+\s*\.\.\s*\d+)\s+指数退避$/, '$1')
+          : rawVal;
         this.globalOverrides[k as GlobalKey] = validateSingleItem(item, v, {
           uploadMaxBytes: typeof parsed.global['media.upload.maxBytes'] === 'number' ? parsed.global['media.upload.maxBytes'] : 0,
           allowEphemeralPorts: this.allowEphemeralPorts,
@@ -709,9 +706,11 @@ export class ConfigStore {
       throw new ConfigError('corrupt_config', 503, '端点配置项无效');
     }
     const ep = this.defaultEndpointFlat() as Record<string, unknown>;
-    for (const [k, v] of Object.entries(raw)) {
+    for (const [k, rawVal] of Object.entries(raw)) {
       const item = SCHEMA_BY_KEY.get(k);
-      if (!item || item.scope !== 'endpoint' || v === undefined) continue;
+      if (!item || item.scope !== 'endpoint' || rawVal === undefined) continue;
+      // Migrate removed targetScope "any" -> "mapped_only" (behaved identically at runtime).
+      const v = k === 'endpoints[].policy.outbound.targetScope' && rawVal === 'any' ? 'mapped_only' : rawVal;
       ep[k] = validateSingleItem(item, v, { uploadMaxBytes, allowEphemeralPorts: this.allowEphemeralPorts });
     }
     this.validateEndpointRules(ep as EndpointFlatValues);
@@ -733,7 +732,7 @@ export class ConfigStore {
       } else {
         ep['endpoints[].url'] = validateUrlValue(url, 'endpoints[].url', {
           protocols: type === 'wsClient' ? ['ws:', 'wss:'] : ['http:', 'https:'],
-          requireTlsNonLoopback: true,
+          requireTlsNonLoopback: false,
         });
       }
     } else {
@@ -792,10 +791,11 @@ export class ConfigStore {
       Boolean(globalMap['features.groupAdmin']) ||
       endpoints.some((e) => e['endpoints[].policy.actions.groupAdmin'] || e['endpoints[].policy.actions.friendRequest']);
     if (needsAdmin) scopes.push('admin');
-    if (globalMap['upstream.readPolicy'] && globalMap['upstream.readPolicy'] !== 'off') {
-      scopes.push('read-state');
-    }
     return scopes;
+  }
+
+  hasExplicitPublicBaseUrl(): boolean {
+    return typeof this.globalOverrides['media.proxy.publicBaseUrl'] === 'string' && this.globalOverrides['media.proxy.publicBaseUrl'] !== '';
   }
 
   private defaultDerivedPublicBaseUrl(globalMap: Record<string, unknown>): string {
@@ -818,7 +818,6 @@ export class ConfigStore {
     const dataDir = this.displayDataDir.replace(/\/$/, '') || '.';
     out['storage.databasePath'] = `${dataDir}/solwind.sqlite`;
     out['upstream.managed.dataDir'] = `${dataDir}/native`;
-    out['idMapping.salt'] = this.hashSalt;
     out['manager.password'] = '';
     out['upstream.requiredScopes'] = this.computeRequiredScopes(out);
 
@@ -859,7 +858,7 @@ export class ConfigStore {
 
   secretValues(): string[] {
     const g = this.resolveGlobal(this.globalOverrides);
-    const list = [g['upstream.tokenFile'], this.hashSalt];
+    const list = [g['upstream.tokenFile']];
     for (const ep of this.endpointList) {
       list.push(ep['endpoints[].accessToken'], ep['endpoints[].post.secret']);
     }

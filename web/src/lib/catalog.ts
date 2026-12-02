@@ -112,7 +112,7 @@ export interface ThreadKind {
 export const THREAD_KINDS: ThreadKind[] = [
   { id: "T01", name: "个人私聊", short: "私聊", defaultForward: true },
   { id: "T02", name: "普通群聊", short: "群聊", defaultForward: true },
-  { id: "T03", name: "企业微信群", short: "企微群", defaultForward: false },
+  { id: "T03", name: "企业微信群", short: "企微群", defaultForward: true },
   { id: "T04", name: "公众号/服务号会话", short: "公众号", defaultForward: false },
   { id: "T05", name: "系统会话", short: "系统", defaultForward: false },
 ];

@@ -13,7 +13,7 @@ import { PanelHistory, messageFilter } from './history.ts';
 import type { SendStatusResult } from '../contract/onebot.ts';
 import type { ActionRequest } from '../contract/onebot.ts';
 import { ManagerStorage, ManagerError, plain, shape, fail } from '../runtime/private-files.ts';
-import { ConfigStore, ConfigError } from '../config/store.ts';
+import { ConfigStore, ConfigError, parseAllowedHostEntry } from '../config/store.ts';
 import { ManagerAuth } from './auth.ts';
 import { PanelClient } from './client.ts';
 import type { ClientRuntime } from './client.ts';
@@ -42,7 +42,7 @@ export interface PanelOptions {
   host?: string; port?: number; webRoot?: string; bootstrapToken?: string;
   /** Exact public origin when terminated by a trusted reverse proxy; never trust forwarded headers. */
   mediaRoute?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
-  publicOrigin?: string; version?: string;
+  publicOrigin?: string | (() => string | undefined); version?: string;
   /** Login attempt re-read cadence while one is active (default 1000 ms). */
   loginPollMs?: number;
   /** Runtime log sink; debug invocations are written with source `panel-debug`. */
@@ -83,7 +83,24 @@ export async function startPanel(options: PanelOptions) {
   const { config, native, store } = options;
   // Fresh auth namespace: never import prototype manager/auth.json or its bootstrap token.
   const storage = new ManagerStorage(join(options.dataDir, 'panel'));
-  const auth = new ManagerAuth(storage, { bootstrapToken: options.bootstrapToken, secure: options.publicOrigin?.startsWith('https:') ?? false,
+  const livePublicOrigin = (): string | undefined => {
+    if (typeof options.publicOrigin === 'function') return options.publicOrigin();
+    if (typeof options.publicOrigin === 'string') return options.publicOrigin;
+    if (config.hasExplicitPublicBaseUrl()) {
+      try { return new URL(config.getGlobal('media.proxy.publicBaseUrl')).origin; } catch { return undefined; }
+    }
+    return undefined;
+  };
+  const isHttpsOrigin = (req?: IncomingMessage): boolean => {
+    if (req?.headers.origin?.toLowerCase().startsWith('https://')) return true;
+    const pub = livePublicOrigin();
+    if (pub?.toLowerCase().startsWith('https://')) {
+      if (!req?.headers.host) return true;
+      try { if (new URL(pub).host.toLowerCase() === req.headers.host.toLowerCase()) return true; } catch { /* ignore */ }
+    }
+    return false;
+  };
+  const auth = new ManagerAuth(storage, { bootstrapToken: options.bootstrapToken, secure: () => isHttpsOrigin(),
     idleMs: () => config.getGlobal('manager.session.idleMinutes')*60000,
     absoluteMs: () => config.getGlobal('manager.session.absoluteHours')*3600000 });
   config.setPasswordHooks({ isConfigured: () => auth.initialized, onChange: password => auth.setPassword(password) });
@@ -182,14 +199,39 @@ export async function startPanel(options: PanelOptions) {
   };
   const json = (res: ServerResponse, value: unknown, status = 200) => { res.writeHead(status, { 'Content-Type':'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
   function validate(req: IncomingMessage) {
-    const hosts = new Set([`${host.includes(':') ? `[${host}]` : host}:${boundPort}`]);
-    if (['127.0.0.1','0.0.0.0','::1','::'].includes(host)) { hosts.add(`localhost:${boundPort}`); hosts.add(`127.0.0.1:${boundPort}`); }
-    if (['0.0.0.0','::'].includes(host) && isIP(req.socket.localAddress ?? '')) hosts.add(`${req.socket.localAddress!.includes(':') ? `[${req.socket.localAddress}]` : req.socket.localAddress}:${boundPort}`);
-    if (options.publicOrigin) hosts.add(new URL(options.publicOrigin).host);
+    const hosts = new Set<string>();
+    const originsByHost = new Map<string, Set<string>>();
+    const allow = (h: string, ...origins: string[]) => {
+      const k = h.toLowerCase();
+      hosts.add(k);
+      let set = originsByHost.get(k);
+      if (!set) { set = new Set(); originsByHost.set(k, set); }
+      for (const o of origins) set.add(o.toLowerCase());
+    };
+    const listenerHost = `${host.includes(':') ? `[${host}]` : host}:${boundPort}`;
+    allow(listenerHost, `http://${listenerHost}`);
+    if (['127.0.0.1','0.0.0.0','::1','::'].includes(host)) {
+      allow(`localhost:${boundPort}`, `http://localhost:${boundPort}`);
+      allow(`127.0.0.1:${boundPort}`, `http://127.0.0.1:${boundPort}`);
+    }
+    if (['0.0.0.0','::'].includes(host) && isIP(req.socket.localAddress ?? '')) {
+      const local = `${req.socket.localAddress!.includes(':') ? `[${req.socket.localAddress}]` : req.socket.localAddress}:${boundPort}`;
+      allow(local, `http://${local}`);
+    }
+    const pub = livePublicOrigin();
+    if (pub) {
+      try { const u = new URL(pub); allow(u.host, u.origin); } catch { /* ignore malformed */ }
+    }
+    for (const entry of config.getGlobal('manager.allowedHosts')) {
+      const parsed = parseAllowedHostEntry(entry);
+      if (!parsed) continue;
+      if (parsed.origin) allow(parsed.host, parsed.origin);
+      else allow(parsed.host, `http://${parsed.host}`, `https://${parsed.host}`);
+    }
     const authority = req.headers.host;
     if (!authority || !hosts.has(authority.toLowerCase()) || req.rawHeaders.filter((v,i) => i%2 === 0 && v.toLowerCase() === 'host').length !== 1) fail('host_rejected',403);
-    const origin = options.publicOrigin && new URL(options.publicOrigin).host === authority ? options.publicOrigin : `http://${authority}`;
-    if (req.headers.origin !== undefined && req.headers.origin !== origin) fail('origin_rejected',403);
+    const allowedOrigins = originsByHost.get(authority.toLowerCase()) ?? new Set([`http://${authority.toLowerCase()}`]);
+    if (req.headers.origin !== undefined && !allowedOrigins.has(req.headers.origin.toLowerCase())) fail('origin_rejected',403);
     if (!['GET','HEAD'].includes(req.method ?? '') && !req.headers.origin) fail('origin_rejected',403);
     if (req.headers['sec-fetch-site'] === 'cross-site') fail('origin_rejected',403);
   }
@@ -216,8 +258,8 @@ export async function startPanel(options: PanelOptions) {
     if (!path.startsWith('/api/')) return staticFile(req,res,raw.split('?')[0]);
     if (method === 'GET' && path === '/api/session') return json(res,sessionBody(req));
     if (method === 'POST' && ['/api/session/login','/api/session/bootstrap'].includes(path)) {
-      const input = await body(req), peer = req.socket.remoteAddress ?? '';
-      const result = path.endsWith('bootstrap') ? await auth.bootstrapLogin(input,peer) : await auth.login(input,peer);
+      const input = await body(req), peer = req.socket.remoteAddress ?? '', secure = isHttpsOrigin(req);
+      const result = path.endsWith('bootstrap') ? await auth.bootstrapLogin(input,peer,secure) : await auth.login(input,peer,secure);
       res.setHeader('Set-Cookie',result.cookie); return json(res,{ ...result.body, managed: config.getGlobal('upstream.mode') === 'managed' });
     }
     const session = auth.session(req); if (!session) fail('unauthenticated',401);
@@ -318,8 +360,8 @@ export async function startPanel(options: PanelOptions) {
       if (sendMutation[2] === 'cancel') { if (!options.cancelSend) fail('upstream_failed',502); await options.cancelSend(row.endpoint,key); return json(res,await send(row.id)); }
       const current = await status(row); return json(res,{send:await send(row.id),status:current});
     }
-    if (path === '/api/session/logout' && method === 'POST') { shape(input,[]); res.setHeader('Set-Cookie',auth.logout(session)); return json(res,{ authenticated:false }); }
-    if (path === '/api/session/password' && method === 'POST') { res.setHeader('Set-Cookie',await auth.change(input,req.socket.remoteAddress ?? '')); return json(res,{ authenticated:false }); }
+    if (path === '/api/session/logout' && method === 'POST') { shape(input,[]); res.setHeader('Set-Cookie',auth.logout(session,isHttpsOrigin(req))); return json(res,{ authenticated:false }); }
+    if (path === '/api/session/password' && method === 'POST') { res.setHeader('Set-Cookie',await auth.change(input,req.socket.remoteAddress ?? '',isHttpsOrigin(req))); return json(res,{ authenticated:false }); }
     if (path === '/api/config' && method === 'PATCH') { const b = shape(input,['revision','values']); return json(res,await config.patchGlobal(b.revision,b.values as ValuePatch<GlobalKey>)); }
     if (path === '/api/config/apply' && method === 'POST') { shape(input,[]); return json(res,await config.apply()); }
     if (path === '/api/endpoints' && method === 'POST') {
@@ -406,7 +448,8 @@ export async function startPanel(options: PanelOptions) {
     await new Promise<void>((ok,reject) => { server.once('error',reject); server.listen(port,host,() => { server.off('error',reject); ok(); }); });
   } catch (error) { auth.close(); storage.close(); throw error; }
   const address = server.address(); if (address && typeof address === 'object') boundPort = address.port;
-  config.setDerivePublicBaseUrl(() => `${options.publicOrigin ?? `http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`}/media/`);
+  const staticOrigin = typeof options.publicOrigin === 'string' ? options.publicOrigin : undefined;
+  config.setDerivePublicBaseUrl(() => `${staticOrigin ?? `http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`}/media/`);
   return { server, auth, client, streams, recorder, port:boundPort, publishMessage,
     /** Upstream send.updated / job.updated: re-read sends started from the debug page. */
     sendEvent: () => sendTracker.size ? sendTracker.refresh() : Promise.resolve(),

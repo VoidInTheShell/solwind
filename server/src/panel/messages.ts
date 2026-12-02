@@ -1,11 +1,8 @@
 import type { NativeContact, NativeGroup, NativeGroupMember, NativeMessage } from '../contract/native.ts';
 import type { Message, Delivery } from '../contract/panel-api.ts';
 import type { StorePort, PanelStorePort, PreparedInbound } from '../contract/store.ts';
-import { isMentioningSelf } from '../message/index.ts';
+import { classifyMessageKind, isMentioningSelf } from '../message/index.ts';
 import { classifyPeerAndThread } from './dto-mapper.ts';
-
-const TYPES: Record<number,string> = { 1:'M01',3:'M02',34:'M03',42:'M04',43:'M05',47:'M06',48:'M07',10000:'M19',10002:'M20' };
-const APPS: Record<number,string> = { 1:'M08',3:'M09',4:'M09',5:'M09',6:'M10',8:'M11',17:'M12',19:'M13',40:'M14',51:'M15',57:'M16',74:'M17',87:'M18' };
 /** What the panel knows about a message besides the upstream row: who sent it and where. */
 export interface ProjectionContext {
   contact?: NativeContact; group?: NativeGroup; member?: NativeGroupMember;
@@ -37,7 +34,7 @@ export function projectNative(m: NativeMessage, store: Pick<StorePort,'peer'|'me
   const recalled = !!m.recall || !!ctx.recalled;
   if (m.recall) includeBody = false;
   const media = projectMedia(m);
-  const kind = m.type === 49 ? APPS[m.appMessageType ?? 0] ?? 'M99' : TYPES[m.type] ?? 'M99';
+  const kind = classifyMessageKind(m);
   const threadName = ctx.threadName || ctx.group?.displayName || ctx.group?.name || (!group && ctx.contact?.username === m.threadId ? ctx.contact.displayName || ctx.contact.nickname : '') || m.threadId;
   return { id:m.id,num:store.message(m.accountId,m.id,{threadId:m.threadId,serverId:m.serverId}).num,
     at:m.createdAt ?? ctx.at ?? '',kind,

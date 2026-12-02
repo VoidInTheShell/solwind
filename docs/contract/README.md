@@ -7,7 +7,7 @@
 | [转换计划](ts-conversion.md) | Node 原生 TS、21 个旧模块的最终位置、所有权、转换顺序、打包、迁移、Python 包 |
 | [native.ts](../../server/src/contract/native.ts) | 75 个上游 OpenAPI schema 的所需闭包、账号/能力最小子集、12 类事件、send/upload/media 和 NativePort |
 | [onebot.ts](../../server/src/contract/onebot.ts) | v11 事件/段/所有设计 action 的参数与结果、wechat 扩展、1504/wording |
-| [config.ts](../../server/src/contract/config.ts) | 146 个真实配置键、类型树、42 个指标、每端点策略（任务说明写146，以实际文件为准） |
+| [config.ts](../../server/src/contract/config.ts) | 111 个真实配置键（全局 54、端点 51、偏好 6）、类型树、42 个指标、每端点策略 |
 | [store.ts](../../server/src/contract/store.ts)、[schema.sql](../../server/src/contract/schema.sql) | ID/消息映射、游标、独立队列、发送意图、投递与面板账本、事务/转换/分发 port |
 | [panel-api.ts](../../server/src/contract/panel-api.ts) | 所有页面所需 REST，cookie/CSRF，会话/daemon、日志/活动 SSE，调试与媒体路由 |
 | [index.ts](../../server/src/contract/index.ts) | Native/OneBot/Config/Store/Panel 类型命名空间导出，避免同名 DTO 冲突 |
@@ -62,3 +62,11 @@ mock 的展示 DTO 尽量保持；必须变化的有 daemon 不可用时 account
    - `group.updated` 只带刷新提示，没有成员增减明细，不据此生成入群/退群 notice。
    - 好友申请有事件 `friend_request.updated`（已加入 `NativeEventDataMap`），不需要轮询；P3 在 intake 的已知事件表和转换器里接入。
    **问题 6** 由 B2 实现前核实，结论报协调器后补进本文件；**问题 7** 由 B1 与 D1 共同定 wire 细节；**问题 8** 由 D 线在各插件仓库核实；**问题 9** 按边界规范化处理，不新增拒绝条件。
+
+## 配置清理与修订
+
+- 删除 30 个未实现或已否决的配置键以及 10 个固定内部常量键（`idMapping.{scheme,range,salt}`、`reliability.{uncertainSendRetcode,onCursorExpired,resumeFromNewestAction,upstreamAckAfter}`、`manager.loginThrottle`、`media.proxy.singleUse`、`media.image.fileField`），新增 4 个配置键（`media.sticker.mode`、`endpoints[].policy.inbound.forwardRecalls`、`endpoints[].policy.inbound.forwardFriendRequests`、`endpoints[].policy.rateLimit.minIntervalMs`），配置键总数更新为 **111 项**（全局 54、端点 51、界面偏好 6）；旧 `config.json` 中残留的已删键在加载时忽略。
+- 8 项部署路径与 4 项只读状态保留在 schema/store 中但不在面板设置表单渲染（面板设置表单共展示 99 项）。
+- 固定行为（1504 待确认返回码、可重复读取的媒体链接、图片 `file` 固定为链接、确定性哈希 ID 映射、游标过期停入站、全部队列落盘后确认、5 次/15 分钟登录限流）以代码常量保留并在 README 与本文档中说明。
+- `endpoints[].policy.outbound.targetScope` 移除冗余的 `any` 选项，加载旧配置时自动迁移为 `mapped_only`。
+- 接通 `endpoints[].policy.inbound.messageTypes`（按端点独立过滤）、`manager.allowedHosts`（热生效并与 `media.proxy.publicBaseUrl` 解耦，后者也改为热生效），以及移除 `endpoints[].url` 的非 loopback TLS 强制限制（`upstream.url` 保持不变）。

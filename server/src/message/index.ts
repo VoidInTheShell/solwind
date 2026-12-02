@@ -2,6 +2,7 @@ export {
   SYSTEM_PEERS,
   isGroupThreadId,
   classifyConversation,
+  classifyMessageKind,
   messageCategory,
 } from './category.ts';
 export type { ConversationType } from './category.ts';
