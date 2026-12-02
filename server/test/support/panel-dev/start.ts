@@ -8,6 +8,9 @@
 // Type a scenario on stdin to drive upstream-derived state (see HELP below).
 // Throttled latency: SOLWIND_PANEL_DELAY_MS=800 (or `delay 800` on stdin) holds every API
 // request except the SSE streams that long before forwarding it to the panel.
+// Message-type showcase (README screenshot): SOLWIND_PANEL_SHOWCASE=1 adds one group conversation that
+// carries every renderable message type (text, @mention, card, location, sticker, image, voice, video, file,
+// channels, link, quote, forward, announcement, system notices, recall, unsupported, endpoint/panel replies).
 // Realistic chat load (C8 flash reproduction): SOLWIND_PANEL_REALISTIC=1 adds a busy group with 24
 // members and 240 messages, gives every id an avatar (none 404) and serves avatars after
 // SOLWIND_PANEL_AVATAR_DELAY_MS (default 120 ms) the first time; `members` on stdin re-arms
@@ -31,6 +34,7 @@ import { toSendDtos, toEndpointDto } from '../../../src/panel/dto-mapper.ts';
 const port = Number(process.env.SOLWIND_PANEL_PORT ?? 5181);
 let delayMs = Number(process.env.SOLWIND_PANEL_DELAY_MS ?? 0);
 const realistic = process.env.SOLWIND_PANEL_REALISTIC === '1';
+const showcase = process.env.SOLWIND_PANEL_SHOWCASE === '1';
 const avatarDelayMs = Number(process.env.SOLWIND_PANEL_AVATAR_DELAY_MS ?? 120);
 const bootstrapToken = 'fixture_bootstrap_token_dev';
 const dir = mkdtempSync(join(tmpdir(), 'solwind-panel-dev-'));
@@ -107,6 +111,25 @@ const senders = new Map<number, string>();
 add({ id: 'msg_fixture_out_bot', at: ago(3), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: '这是 MaiBot 经 OneBot 端点发出的示例回复', deliveries: [] });
 add({ id: 'msg_fixture_out_panel', at: ago(2), kind: 'M01', thread: thread(T.g), sender: self, direction: 'outgoing', body: '这是面板调试页发出的示例消息', deliveries: [] });
 senders.set(numOf('msg_fixture_out_bot'), 'fixture'); senders.set(numOf('msg_fixture_out_panel'), 'panel');
+if (showcase) {
+  const g = thread(T.g), ok = (): Message['deliveries'] => [{ endpoint: 'fixture', state: 'delivered' }];
+  const show = (name: string, min: number, m: Partial<Message> & { kind: string; body: string }) =>
+    add({ id: `msg_fixture_show_${name}`, at: ago(min), thread: g, sender: sender(S.a), direction: 'incoming', deliveries: ok(), ...m });
+  show('hello', 34, { kind: 'M01', sender: sender(S.b), body: '大家好，今天演示一下各种消息类型～' });
+  show('at', 32, { kind: 'M01', body: '@示例机器人 帮忙整理一下今天的待办', mentionsSelf: true });
+  show('card', 30, { kind: 'M04', sender: sender(S.b), body: '[名片] 示例联系人' });
+  show('location', 28, { kind: 'M07', body: '[位置] 示例大厦', location: { name: '示例大厦', address: '示例市示例区示例路 1 号', lat: 31.23, lng: 121.47 } });
+  show('sticker', 26, { kind: 'M06', sender: sender(S.b), body: '[动画表情]', media: { kind: 'image', state: 'available', size: '40960 B' } });
+  show('voice', 24, { kind: 'M03', body: '[语音]', media: { kind: 'voice', state: 'available', duration: '6 s' } });
+  show('video', 22, { kind: 'M05', sender: sender(S.b), body: '[视频]', media: { kind: 'video', state: 'available', size: '5242880 B', duration: '38 s' } });
+  show('channels', 17, { kind: 'M15', body: '[视频号] 示例视频号动态', link: { title: '示例视频号动态', desc: '1.2 万次播放', source: '示例视频号' } });
+  show('link', 16, { kind: 'M09', sender: sender(S.b), body: '示例文章：如何接入后端', link: { title: '示例文章：如何接入后端', desc: '一段合成摘要', source: '示例公众号' } });
+  show('notice12', 11, { kind: 'M12', sender: null, direction: null, body: '“示例好友 A”发起了位置共享', deliveries: [] });
+  show('announce', 9.5, { kind: 'M18', sender: null, direction: null, body: '本周六 10:00 示例活动，请大家准时参加。', deliveries: [] });
+  show('unsup', 6.5, { kind: 'M99', sender: sender(S.b), body: '[未知消息]', unsupported: { type: '49', app: '2000' }, deliveries: [{ endpoint: 'fixture', state: 'filtered', reason: '暂不支持转发' }] });
+  show('out_img', 2.5, { kind: 'M02', sender: self, direction: 'outgoing', body: '[图片]', media: { kind: 'image', state: 'available', size: '98304 B' }, deliveries: [] });
+  senders.set(numOf('msg_fixture_show_out_img'), 'fixture');
+}
 // Realistic load: a busy group whose 24 members all have avatars.
 const busy = { id: '1000000003@chatroom', name: '示例大群', kind: 'T02', peer: 'P04' };
 if (realistic) {
@@ -178,6 +201,7 @@ const native = traceNativePort({
   logoutLocal: async () => { setSession({ kind: 'signed_out', reason: 'panel_logout', at: now(), step: 'awaiting_scan' }); state.account = null; },
   syncContacts: async () => startSync('contacts'),
   syncGroups: async () => startSync('groups'),
+  contact: async (id: string) => ({ id, username: id, alias: null, nickname: null, displayName: null, remark: null, relation: id.startsWith('gh_') ? 'none' : 'friend' }),
   threads: async () => ({ items: threads, nextCursor: null }),
   group: async (id: string) => ({ id, ownerId: id === '1000000001@chatroom' ? 'wxid_fixture_self' : 'wxid_fixture_peer01', administratorIds: [], isInGroup: true }),
   members: async (id: string) => ({ items: Array.from({ length: id === '1000000001@chatroom' ? 37 : 5 }, (_, i) => ({ username: `wxid_fixture_member${i}` })), nextCursor: null }),
