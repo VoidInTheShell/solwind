@@ -54,7 +54,7 @@ git merge-base --is-ancestor "$sha" origin/dev \
   || { echo "$from ($sha) is not on dev" >&2; exit 1; }
 
 echo "Release $tag from $from (${sha:0:7}); latest stable: ${latest:-none}"
-git log --no-merges --format='  %h %s' "${latest:+v$latest..}$sha" | head -30
+git log --no-merges -n 30 --format='  %h %s' "${latest:+v$latest..}$sha"
 if [ -z "$yes" ]; then
   read -r -p "Fast-forward main and push $tag? [y/N] " ok
   [ "$ok" = "y" ] || { echo "aborted"; exit 1; }
